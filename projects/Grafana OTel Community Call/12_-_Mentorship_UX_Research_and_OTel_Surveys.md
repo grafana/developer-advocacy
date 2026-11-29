@@ -1,11 +1,11 @@
 ---
-url:
+url:  https://www.youtube.com/live/YYPgAyT1D4g?si=7ChJOANPn9ZVS84P
 date: December 16th, 11:00 CET
 ---
 
 # [[12 - Mentorship, UX Research and OTel Surveys]]
 
-Link to YouTube video: TBC
+Link to YouTube video: https://www.youtube.com/live/YYPgAyT1D4g?si=7ChJOANPn9ZVS84P
 
 Guests:: [Victoria Nduka](https://www.linkedin.com/in/victorianduka/), [Andrej Kiripolsky](https://www.linkedin.com/in/andrejkiripolsky/) (Grafana Labs) 
 
@@ -30,26 +30,25 @@ Join the conversation, bring your questions, and learn how OpenTelemetry evolves
 
 ## Pre-show checklist
 
-- [ ] Create a new `.md` file and copy this template into it. Check things off as you work through it.
-- [ ] Update [Grafana OTel Community Call Readme](README.md) to add this file to the table.
-- [ ] Contact Victoria and Andrej about the show.
-- [ ] Choose a date/time with both guests. Still open: late November or December 2026 (e.g. November 30th, early December, or December 16th), morning, 12:00 or 13:00. Check [the Monday board](https://grafana-labs.monday.com/boards/5724430500) to avoid clashing with another livestream.
-- [ ] Confirm the time with the guests (1.5 hours total: 15 min tech check + 1hr stream + 15 min debrief).
-- [ ] Create a thumbnail on Canva using the standard format; check on thumbsup.tv.
-- [ ] Schedule the broadcast on Streamyard → Grafana YouTube channel.
-  - [ ] Title: "From Mentorship to Better OTel Developer Experience: UX Research and Surveys (Grafana ❤️‍🔥 OpenTelemetry Community Call #12)"
-  - [ ] Add standard description + guests' contact/social links.
-- [ ] Send the calendar invite ("this instance only").
-- [ ] Get the Streamyard invite link into the calendar invite location field.
-- [ ] Announce on the Grafana Meetup page and the Luma Grafana & Friends calendar.
+- [x] Create a new `.md` file and copy this template into it. Check things off as you work through it.
+- [x] Update [Grafana OTel Community Call Readme](README.md) to add this file to the table.
+- [x] Contact Victoria and Andrej about the show.
+- [x] Choose a date/time with both guests. Check [the Monday board](https://grafana-labs.monday.com/boards/5724430500) to avoid clashing with another livestream.
+- [x] Confirm the time with the guests (1.5 hours total: 15 min tech check + 1hr stream + 15 min debrief).
+- [x] Create a thumbnail on Canva using the standard format; check on thumbsup.tv.
+- [x] Schedule the broadcast on Streamyard → Grafana YouTube channel.
+  - [x] Title: "Mentorship, UX Research and DevEx Surveys (Grafana ❤️‍🔥 OpenTelemetry Community Call #12)"
+  - [x] Add standard description + guests' contact/social links.
+- [x] Send the calendar invite ("this instance only").
+- [x] Get the Streamyard invite link into the calendar invite location field.
+- [x] Announce on the Grafana [Meetup]() page and the [Luma Grafana & Friends](https://luma.com/4l5p4ywz) calendar.
 - [ ] Slack: `#opentelemetry`, `#community-champions` (internal); public Grafana Slack `#opentelemetry` + events.
 - [ ] Add to the monthly Community Calendar forum thread (community.grafana.com) and Google Calendar.
 - [ ] Create a community forum thread for the episode (same pattern as past ones).
 - [ ] Ask the guests if they want to do a live demo or share screen (e.g. the ux-research repo, survey results, the survey itself), and if so, do a quick screen-share check beforehand.
-- [ ] Get the LinkedIn profile URLs for both guests and add them above and to the README.
+- [x] Get the LinkedIn profile URLs for both guests and add them above and to the README.
 - [ ] Confirm which survey Andrej wants to talk about and what can be said publicly before it launches (see **[VERIFY]** below).
 - [ ] Ask Victoria if they want to mention their FOSS Backstage 2026 talk on Prometheus's first design mentorship.
-- [ ] Ask Adriana Villela if she wants to join or be tagged when promoting (Geeking Out episode).
 
 Reference links to gather ahead of time:
 
