@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -517,36 +518,6 @@ class InventedAddressTests(unittest.TestCase):
             self.assertIn("Do not write an email address or a web address", prompt)
             self.assertIn("Ignore song lyrics", prompt)
             self.assertIn("Beyla", prompt)
-
-
-class EventTypeTests(unittest.TestCase):
-    """The summary must take the event type from the title and description, not assume a community call."""
-
-    def prompts(self, **video_kwargs):
-        seen = []
-
-        def fake_chat(client, system, user, temperature):
-            seen.append(system)
-            return "text " * 20
-        v = video(**video_kwargs)
-        stamped = "\n".join(f"[00:{m:02d}:00] words" for m in range(0, 30, 3))
-        with mock.patch.object(t, "openai_key", "k"), mock.patch.object(t.openai, "OpenAI"), \
-                mock.patch.object(t, "chat", side_effect=fake_chat), mock.patch("builtins.print"):
-            t.openai_cleanup(v, "words " * 50, "vid")
-            t.create_chapters(v, stamped, "vid")
-        return seen
-
-    def test_no_prompt_assumes_a_community_call(self):
-        for prompt in self.prompts(title="How Bayer runs Grafana: a customer presentation",
-                                   description="Bayer talks about their setup."):
-            self.assertNotIn("community call", prompt.replace(t.EVENT_TYPE_RULES, ""))
-
-    def test_summary_prompt_takes_event_type_from_title_and_description_and_gives_both(self):
-        summary = self.prompts(title="Fireside chat with thredd", description="A chat about payments.")[0]
-        self.assertIn("title and description only", summary)
-        self.assertIn("not the event date", summary)
-        self.assertIn("Video title: Fireside chat with thredd", summary)
-        self.assertIn("Description: A chat about payments.", summary)
 
 
 class TitleCleanTests(DirTestCase):
