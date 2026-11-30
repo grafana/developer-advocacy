@@ -524,9 +524,6 @@ def openai_cleanup(video, transcript, video_id, clean=True):
     if not clean:
         return [summary, None]
 
-    if not clean:
-        return [summary, None]
-
     cleanup_transcript_prompt = f"""
     You will be given part of a messy transcript of a Grafana Labs video. It has few sentence breaks, indications of music, and filler words. Clean it up into
     logical sentences and paragraphs.
