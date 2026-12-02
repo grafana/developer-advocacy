@@ -1,3 +1,4 @@
+import html
 import os
 import argparse
 from googleapiclient.discovery import build
@@ -318,25 +319,28 @@ _warned_truncated_titles = set()
 
 
 def title_looks_finished(title, description):
-    """True when a title that is exactly at YouTube's limit is still clearly complete: it ends the way a
-    finished title does, or the description has it followed by a space or the end of a line. A title cut at
-    a space ("...how to monitor your") is followed by more words, and one cut before ".js", ".1" or ".com"
-    is followed by a dot and a letter or digit, so neither counts."""
+    """True when a title that is exactly at YouTube's limit is still clearly complete: it ends in closing
+    or final punctuation (. ! ? ) ] } or a quote), or the description has the whole title at the end of a
+    line, or followed by . ! or ? and then whitespace or the end of the line. A title cut at a space
+    ("...how to monitor your") is followed by more words in the description, and one cut before ".js", ".1"
+    or ".com" by a dot and a letter or digit, so neither counts. Known limit: a cut that falls just before
+    a ? ! or . in the middle of a title cannot be told from a finished title."""
     if title.endswith(tuple(".!?)]}\"'\u201d\u00bb")):
         return True
-    pattern = re.escape(title) + r"(?=[ \t]*(?:$|[.!?](?:\s|$)))"
+    pattern = re.escape(title) + r"(?=[ \t\r]*(?:$|[.!?](?:\s|$)))"
     return re.search(pattern, description, flags=re.IGNORECASE | re.MULTILINE) is not None
 
 
 def video_title(video):
     """The clean title of a video. YouTube cuts a stored title at its 100 character limit
     ("...AI Driven Operatio"), but a title of exactly 100 characters can also be complete. A title at the
-    limit is completed from the first line of the description when that starts with the title and
-    continues it. Otherwise it is left as it is when it clearly ends (final punctuation, or the description
-    has the whole title at the end of a line or sentence, where a dot must be followed by a space or the end of the line), and marked with an ellipsis, with one warning per video, when it may be cut."""
+    limit (counted after unescaping HTML entities such as &amp;) is completed from the first line of the
+    description when that starts with the title and continues it. Otherwise it is left as it is when
+    title_looks_finished says so, and marked with an ellipsis, with one warning per video, when it may be
+    cut."""
     raw = video['snippet']['title'] or ""
     title = clean_title(raw)
-    if len(raw) != YOUTUBE_TITLE_LIMIT:
+    if len(html.unescape(raw)) != YOUTUBE_TITLE_LIMIT:
         return title
     description = video['snippet'].get('description') or ""
     first_line = next((clean_title(line) for line in description.splitlines() if line.strip()), "")
@@ -701,7 +705,7 @@ def create_chapters(video, timestamped, video_id):
     lines = []
     used = {}
     first_window_kept = False
-    for index, (_, text) in enumerate(split_windows(timestamped, count)):
+    for index, (first_marker, text) in enumerate(split_windows(timestamped, count)):
         line = None
         rejected = None
         for attempt in range(2):
@@ -714,6 +718,10 @@ def create_chapters(video, timestamped, video_id):
             candidate = valid_chapters(chat(client, prompt, text, temperature=0.1), text)
             if candidate:
                 first = candidate.splitlines()[0]
+                if index > 0 and first.startswith("00:00:00"):
+                    # valid_chapters always allows 00:00:00, but only the first window can start there;
+                    # keep the chapter at the start of its own window instead of losing it behind the Intro.
+                    first = first_marker + first[8:]
                 title = first.split(" ", 1)[1]
                 if not is_generic_title(title) and chapter_key(title) not in used:
                     line = first

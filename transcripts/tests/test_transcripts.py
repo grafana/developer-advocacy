@@ -397,6 +397,45 @@ class RepeatedChapterTitleTests(unittest.TestCase):
             self.assertNotEqual(stamp, "00:00:00")
             self.assertEqual(title, f"Alerting rules at {stamp}")
 
+    def test_a_later_window_that_answers_00_00_00_keeps_its_chapter_at_its_own_start(self):
+        """valid_chapters allows 00:00:00 for every window; a chapter at that time from a later window would
+        be removed behind the Intro, so it is placed at the start of its own window instead."""
+        starts = [marker for marker, _ in t.split_windows(self.STAMPED, 4)]
+
+        def fake_chat(client, system, text, temperature):
+            first = text.strip().split("]")[0].lstrip("[")
+            if first == starts[0]:
+                return f"{first} Discussion"
+            if first == starts[1]:
+                return "00:00:00 Alerting rules"
+            return f"{first} Notebook topic at {first}"
+        lines = self.run_chapters(fake_chat).splitlines()
+        self.assertEqual(lines[0], "00:00:00 Intro")
+        self.assertEqual(lines[1], f"{starts[1]} Alerting rules")
+        self.assertEqual(len(lines), 4)
+
+    def test_the_first_windows_chapter_is_moved_to_the_start_of_the_video(self):
+        def fake_chat(client, system, text, temperature):
+            first = text.strip().split("]")[0].lstrip("[")
+            if first == "00:00:00":
+                return "00:03:00 Opening topic"
+            return f"{first} Notebook topic at {first}"
+        lines = self.run_chapters(fake_chat).splitlines()
+        self.assertEqual(lines[0], "00:00:00 Opening topic")
+        self.assertNotIn("Intro", "\n".join(lines))
+
+    def test_the_intro_counts_towards_the_minimum_of_three_chapters(self):
+        starts = [marker for marker, _ in t.split_windows(self.STAMPED, 4)]
+
+        def fake_chat(client, system, text, temperature):
+            first = text.strip().split("]")[0].lstrip("[")
+            if first in (starts[0], starts[3]):
+                return f"{first} Discussion"
+            return f"{first} Notebook topic at {first}"
+        lines = self.run_chapters(fake_chat).splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertEqual(lines[0], "00:00:00 Intro")
+
     def test_an_intro_and_only_one_other_chapter_is_still_no_chapters(self):
         def fake_chat(client, system, text, temperature):
             first = text.strip().split("]")[0].lstrip("[")
@@ -602,6 +641,28 @@ class TruncatedTitleTests(unittest.TestCase):
             with mock.patch("builtins.print") as printed:
                 self.assertEqual(t.video_title(v), cut)
             printed.assert_not_called()
+
+    def test_the_limit_counts_a_title_after_html_entities_are_unescaped(self):
+        """The API returns "&amp;" for "&", which is 5 characters in the stored text but 1 in the title."""
+        unescaped = "Q" * 95 + " & ab"
+        self.assertEqual(len(unescaped), 100)
+        raw = unescaped.replace("&", "&amp;")
+        self.assertGreater(len(raw), 100)
+        with mock.patch("builtins.print"):
+            self.assertTrue(t.video_title(video(title=raw, description="")).endswith("\u2026"))
+        short = ("Q" * 40 + " &amp; ab")
+        self.assertLess(len(short), 100)
+        with mock.patch("builtins.print") as printed:
+            self.assertFalse(t.video_title(video(title=short, description="")).endswith("\u2026"))
+        printed.assert_not_called()
+
+    def test_a_description_with_windows_line_endings_still_confirms_a_finished_title(self):
+        title = "How to monitor your " + "x" * 71 + " and your"
+        self.assertEqual(len(title), 100)
+        v = video(title=title, description=f"Intro line\r\n{title}\r\nMore\r\n")
+        with mock.patch("builtins.print") as printed:
+            self.assertEqual(t.video_title(v), title)
+        printed.assert_not_called()
 
     def test_titles_longer_than_the_limit_are_left_alone(self):
         self.assertEqual(t.video_title(video(title="w" * 120, description="")), "w" * 120)
