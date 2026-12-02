@@ -1,3 +1,4 @@
+import html
 import os
 import argparse
 from googleapiclient.discovery import build
@@ -311,23 +312,48 @@ YOUTUBE_TITLE_LIMIT = 100
 # capped separately, so the filename always stays well under the 255 byte limit.
 MAX_COMPLETED_TITLE_CHARS = 150
 MAX_SLUG_CHARS = 120
+# Added to a title that is cut at the limit and cannot be completed.
+TRUNCATION_MARK = "\u2026"
+# Videos whose truncated title has already been warned about in this run.
+_warned_truncated_titles = set()
+
+
+def title_looks_finished(title, description):
+    """True when a title that is exactly at YouTube's limit is still clearly complete: it ends in closing
+    or final punctuation (. ! ? ) ] } or a quote), or the description has the whole title at the end of a
+    line, or followed by . ! or ? and then whitespace or the end of the line. A title cut at a space
+    ("...how to monitor your") is followed by more words in the description, and one cut before ".js", ".1"
+    or ".com" by a dot and a letter or digit, so neither counts. Known limit: a cut that falls just before
+    a ? ! or . in the middle of a title cannot be told from a finished title."""
+    if title.endswith(tuple(".!?)]}\"'\u201d\u00bb")):
+        return True
+    pattern = re.escape(title) + r"(?=[ \t\r]*(?:$|[.!?](?:\s|$)))"
+    return re.search(pattern, description, flags=re.IGNORECASE | re.MULTILINE) is not None
 
 
 def video_title(video):
-    """The clean title of a video. YouTube's stored title can be cut at its 100 character limit
-    ("...AI Driven Operatio"); when it is, the first line of the description is used if it starts with
-    the title and continues it, otherwise a warning is logged and the title is used as it is."""
+    """The clean title of a video. YouTube cuts a stored title at its 100 character limit
+    ("...AI Driven Operatio"), but a title of exactly 100 characters can also be complete. A title at the
+    limit (counted after unescaping HTML entities such as &amp;) is completed from the first line of the
+    description when that starts with the title and continues it. Otherwise it is left as it is when
+    title_looks_finished says so, and marked with an ellipsis, with one warning per video, when it may be
+    cut."""
     raw = video['snippet']['title'] or ""
     title = clean_title(raw)
-    if len(raw) < YOUTUBE_TITLE_LIMIT:
+    if len(html.unescape(raw)) != YOUTUBE_TITLE_LIMIT:
         return title
-    first_line = next((clean_title(line) for line in (video['snippet'].get('description') or "").splitlines()
-                       if line.strip()), "")
+    description = video['snippet'].get('description') or ""
+    first_line = next((clean_title(line) for line in description.splitlines() if line.strip()), "")
     if len(first_line) > len(title) and first_line.lower().startswith(title.lower()):
         return truncate_at_word(first_line, MAX_COMPLETED_TITLE_CHARS)
-    print(f"WARNING: the title of video {get_id(video)} is {len(raw)} characters, YouTube's limit, so it is "
-          f"probably truncated: {title}")
-    return title
+    if title_looks_finished(title, description):
+        return title
+    video_id = get_id(video)
+    if video_id not in _warned_truncated_titles:
+        _warned_truncated_titles.add(video_id)
+        print(f"WARNING: the title of video {video_id} is {len(raw)} characters, YouTube's limit, so it may be "
+              f"truncated and no first line of the description completes it: {title}")
+    return title if title.endswith(TRUNCATION_MARK) else title + TRUNCATION_MARK
 
 
 def truncate_at_word(text, limit):
@@ -391,9 +417,17 @@ Drilldown, Explore Logs, Alertmanager, Grafana Incident, Grafana Machine Learnin
 """
 
 CONTEXT_RULES = """
-Use the video title and description (given below the instructions) for the show name, date and the
+Use the video title and description (given below the instructions) for the show name, event date and the
 spelling of speaker names. Never guess a spelling that is not in the title or description; if a
 name is uncertain, leave it as it is heard.
+"""
+
+# The summary must not call a customer talk or a fireside chat a "community call", or invent a date.
+EVENT_TYPE_RULES = """
+Take the type of the event (for example community call, livestream, webinar, customer talk, fireside
+chat, conference session) from the video title and description only. If they do not say what type of
+event it is, do not name one: call it a video or a talk. Never state an event date, a show name or an
+episode number that is not in the title or description.
 """
 
 # Keep each cleanup request well inside the model's output limit.
@@ -446,7 +480,6 @@ def video_context(video):
     snippet = video["snippet"]
     return (
         f"Video title: {video_title(video)}\n"
-        f"Published: {get_publish(video)}\n"
         f"Description: {snippet['description']}"
     )
 
@@ -467,7 +500,7 @@ def openai_cleanup(video, transcript, video_id, clean=True):
     """
     Take a messy raw YouTube transcript and return a summary + a cleaned up version.
     This only works if OPENAI_API_KEY is set in the environment.
-    @param video: The video object (title, date and description give context)
+    @param video: The video object (title and description give context)
     @param transcript: The raw transcript of a YouTube video, as plain text
     @param clean: False to only summarise (the cleaned copy would be thrown away, so skip its calls)
     @return: A list containing the summary of the video and the cleaned up transcript
@@ -480,11 +513,12 @@ def openai_cleanup(video, transcript, video_id, clean=True):
     context = video_context(video)
 
     summarize_pls = f"""
-    You will be given the transcript of a Grafana Labs community call, livestream or talk.
-    Write a summary of 3 to 5 sentences that names the show and its date, the speakers with their
-    roles (only where the transcript, title or description gives them), the Grafana and open source
-    projects and features discussed, and the key takeaways. Then add a final line starting with
-    "Topics:" followed by a comma-separated list of the main topics.
+    You will be given the transcript of a Grafana Labs video.
+    Write a summary of 3 to 5 sentences that names the show or event when the title or description
+    does, the speakers with their roles (only where the transcript, title or description gives them),
+    the Grafana and open source projects and features discussed, and the key takeaways. Then add a
+    final line starting with "Topics:" followed by a comma-separated list of the main topics.
+    {EVENT_TYPE_RULES}
     {CONTEXT_RULES}
     {GLOSSARY}
     {context}
@@ -497,8 +531,7 @@ def openai_cleanup(video, transcript, video_id, clean=True):
         return [summary, None]
 
     cleanup_transcript_prompt = f"""
-    You will be given part of a messy transcript of a Grafana Labs community call, livestream or
-    talk. It has few sentence breaks, indications of music, and filler words. Clean it up into
+    You will be given part of a messy transcript of a Grafana Labs video. It has few sentence breaks, indications of music, and filler words. Clean it up into
     logical sentences and paragraphs.
 
     Output markdown text; you may use markdown formatting for emphasis, bold, bulleting, and so on.
@@ -583,6 +616,18 @@ def is_short_video(timestamped):
     return last_marker_seconds(timestamped) < SHORT_VIDEO_SECONDS
 
 
+# YouTube needs at least this many chapters, the first at 00:00:00, to show them.
+MIN_CHAPTERS = 3
+
+
+def chapter_key(title):
+    """Compare chapter titles ignoring case, spacing and punctuation, but keeping letters of any script and
+    the symbols that make a title different ("C++", "C#" and "C" are three titles, "Tempo 2.0" and "Tempo 20"
+    are two)."""
+    key = re.sub(r"[^\w+#.]|_", "", title.casefold())
+    return re.sub(r"(?<!\d)\.|\.(?!\d)", "", key)
+
+
 def is_generic_title(title):
     return re.sub(r"[^a-z&]", "", title.lower()) in GENERIC_CHAPTER_TITLES
 
@@ -605,7 +650,7 @@ def description_chapters(description):
             continue
         entries.append((seconds, match.group(2)))
         last = seconds
-    if len(entries) < 3 or entries[0][0] != 0:
+    if len(entries) < MIN_CHAPTERS or entries[0][0] != 0:
         return None
     return "\n".join(f"{format_timestamp(sec)} {title}" for sec, title in entries)
 
@@ -613,9 +658,9 @@ def description_chapters(description):
 def create_chapters(video, timestamped, video_id):
     """
     Create timestamps and chapters for a YouTube video transcript.
-    The transcript is split into equal time windows (about 10 per hour, at least 3) and the model
+    The transcript is split into equal time windows (about 10 per hour, at least MIN_CHAPTERS + 1) and the model
     names one chapter per window, so the chapters cover the whole video.
-    @param video: The video object (title, date and description give context)
+    @param video: The video object (title and description give context)
     @param timestamped: The transcript with [HH:MM:SS] markers
     @param video_id: The YouTube video ID
     @return: A string containing formatted timestamps and chapters
@@ -637,10 +682,11 @@ def create_chapters(video, timestamped, video_id):
 
     markers = re.findall(r"\[(\d\d):(\d\d):(\d\d)\]", timestamped)
     hours = (int(markers[-1][0]) * 3600 + int(markers[-1][1]) * 60 + int(markers[-1][2])) / 3600 if markers else 0
-    count = max(3, round(10 * hours))
+    # One more window than the minimum, so one dropped window does not discard every chapter of a short video.
+    count = max(MIN_CHAPTERS + 1, round(10 * hours))
 
     chapter_prompt = f"""
-    This is one part of a transcript of a Grafana Labs community call, livestream or talk. It
+    This is one part of a transcript of a Grafana Labs video. It
     contains [HH:MM:SS] markers. Write the title of ONE YouTube chapter for the main topic of this
     part, and the timestamp where that topic starts.
 
@@ -648,6 +694,7 @@ def create_chapters(video, timestamped, video_id):
     - The timestamp must be one of the [HH:MM:SS] markers in this part. Never invent one.
     - The title is a short, searchable sentence-case phrase that says what is being discussed.
     - Never use a generic title such as "Discussion", "Introduction" or "Overview"; name the topic.
+    - Never repeat the title of an earlier chapter; name what is different in this part.
     - Output one line only, in the form: HH:MM:SS Title
     {CONTEXT_RULES}
     {GLOSSARY}
@@ -656,17 +703,33 @@ def create_chapters(video, timestamped, video_id):
 
     print(f"Creating chapters for video {video_id}")
     lines = []
+    used = {}
     first_window_kept = False
     for index, (first_marker, text) in enumerate(split_windows(timestamped, count)):
         line = None
+        rejected = None
         for attempt in range(2):
-            candidate = valid_chapters(chat(client, chapter_prompt, text, temperature=0.1), text)
+            prompt = chapter_prompt
+            if used:
+                prompt += "\nTitles of the earlier chapters (do not repeat any): " + "; ".join(used.values())
+            if rejected:
+                prompt += (f"\nYou answered {rejected!r}, which is generic or repeats an earlier chapter. "
+                           f"Choose a different title that names what is said in this part.")
+            candidate = valid_chapters(chat(client, prompt, text, temperature=0.1), text)
             if candidate:
                 first = candidate.splitlines()[0]
-                if not is_generic_title(first.split(" ", 1)[1]):
+                if index > 0 and first.startswith("00:00:00"):
+                    # valid_chapters always allows 00:00:00, but only the first window can start there;
+                    # keep the chapter at the start of its own window instead of losing it behind the Intro.
+                    first = first_marker + first[8:]
+                title = first.split(" ", 1)[1]
+                if not is_generic_title(title) and chapter_key(title) not in used:
                     line = first
+                    used[chapter_key(title)] = title
                     break
-        # No usable title: drop the chapter rather than write "Discussion".
+                rejected = title
+        # No usable title: drop the chapter rather than write "Discussion" or repeat an earlier title
+        # (the earlier chapter then simply runs on over this part).
         if line is not None:
             lines.append(line)
             if index == 0:
@@ -674,8 +737,16 @@ def create_chapters(video, timestamped, video_id):
     if lines and first_window_kept:
         # The first chapter always starts at 00:00:00 for YouTube.
         lines[0] = "00:00:00" + lines[0][8:]
+    elif lines:
+        # The opening has no chapter of its own. A neutral first chapter keeps the list starting at 00:00:00
+        # without giving a later chapter's title to the start of the video.
+        lines.insert(0, "00:00:00 Intro")
     chapters = valid_chapters("\n".join(lines), timestamped)
-    return chapters or "Chapters not available"
+    # YouTube only shows chapters when there are at least three; dropping repeated or generic titles can
+    # leave fewer, and then no chapters are better than a list YouTube ignores.
+    if not chapters or len(chapters.splitlines()) < MIN_CHAPTERS:
+        return "Chapters not available"
+    return chapters
 
 
 def write_markdown(args, video):
