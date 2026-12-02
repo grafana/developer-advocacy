@@ -202,7 +202,8 @@ Files are named `<publish time>-<title slug>.md`, so a directory listing is in p
 a series are uploaded out of order (for example `02` published before `01`), they sort in the order they were
 published; that is intentional and not rewritten. YouTube cuts titles at 100 characters: a title of exactly that
 length is completed from the first line of the description when that line continues it, left as it is when it
-clearly ends (final punctuation, or the description has the whole title), and otherwise marked with an
+clearly ends (final punctuation, or the description has the whole title followed by a space or the end of a
+line), and otherwise marked with an
 ellipsis (…) and a warning logged once per video. The model is not given the publish date, so a summary cannot
 call it the event date. The summary prompt (not the cleanup or chapter prompts) tells the model to take the event
 type from the title and description only; this is not enforced, and the output is not checked.

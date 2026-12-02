@@ -302,6 +302,7 @@ class ChapterTests(unittest.TestCase):
                 mock.patch.object(t, "chat", side_effect=fake_chat):
             out = t.create_chapters(video(), stamped, "vid")
         self.assertNotIn("Discussion", out)
+        self.assertNotIn("00:00:00 Setting up Alloy", out)
         # YouTube needs the list to start at 00:00:00; the dropped first part gets a neutral Intro.
         self.assertTrue(out.startswith("00:00:00 Intro\n00:"))
 
@@ -409,7 +410,7 @@ class RepeatedChapterTitleTests(unittest.TestCase):
 
         def fake_chat(client, system, text, temperature):
             first = text.strip().split("]")[0].lstrip("[")
-            return f"{first} Discussion" if first.startswith("00:03") else f"{first} Notebook topic at {first}"
+            return f"{first} Discussion" if "[00:05:00]" in text else f"{first} Notebook topic at {first}"
         with mock.patch.object(t, "openai_key", "k"), mock.patch.object(t.openai, "OpenAI"), \
                 mock.patch.object(t, "chat", side_effect=fake_chat):
             out = t.create_chapters(video(), stamped, "vid")
@@ -550,6 +551,25 @@ class TruncatedTitleTests(unittest.TestCase):
                 heading = f.readline().rstrip("\n")
         self.assertTrue(heading.endswith("Operatio\u2026"))
         self.assertFalse(heading.endswith("\u2026\u2026"))
+
+    def test_a_title_that_already_ends_in_the_mark_is_not_given_a_second_one(self):
+        raw = "z" * 99 + "\u2026"
+        self.assertEqual(len(raw), 100)
+        with mock.patch("builtins.print"):
+            self.assertEqual(t.video_title(video(title=raw, description="")), raw)
+
+    def test_a_title_cut_before_a_dot_inside_a_name_or_number_is_marked(self):
+        """The dot of "Node.js", "12.1" or "grafana.com" is not the end of a sentence."""
+        for start, rest in (("Node", ".js and OpenTelemetry"), ("12", ".1 and how to upgrade"),
+                            ("grafana", ".com/signup and start free")):
+            t._warned_truncated_titles.clear()
+            cut = "Getting started with " + "x" * (100 - len("Getting started with ") - len(start) - 1) + " " + start
+            self.assertEqual(len(cut), 100)
+            v = video(title=cut, description=f"Intro line\n{cut}{rest}\nMore")
+            with mock.patch("builtins.print") as printed:
+                self.assertEqual(t.video_title(v), cut + "\u2026")
+                t.video_title(v)
+            self.assertEqual(len([c for c in printed.call_args_list if "may be truncated" in str(c)]), 1)
 
     def test_a_title_of_exactly_100_characters_that_clearly_ends_is_not_marked_as_cut(self):
         sentence = "Why every team should look at their alerts before the pager goes off at night, a talk."

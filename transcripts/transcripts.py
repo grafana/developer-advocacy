@@ -319,11 +319,12 @@ _warned_truncated_titles = set()
 
 def title_looks_finished(title, description):
     """True when a title that is exactly at YouTube's limit is still clearly complete: it ends the way a
-    finished title does, or the description has it at the end of a line or sentence. A title cut at a space
-    ("...how to monitor your") is followed by more words in the description, so it does not count."""
+    finished title does, or the description has it followed by a space or the end of a line. A title cut at
+    a space ("...how to monitor your") is followed by more words, and one cut before ".js", ".1" or ".com"
+    is followed by a dot and a letter or digit, so neither counts."""
     if title.endswith(tuple(".!?)]}\"'\u201d\u00bb")):
         return True
-    pattern = re.escape(title) + r"(?=[ \t]*(?:$|[.!?]))"
+    pattern = re.escape(title) + r"(?=[ \t]*(?:$|[.!?](?:\s|$)))"
     return re.search(pattern, description, flags=re.IGNORECASE | re.MULTILINE) is not None
 
 
@@ -332,7 +333,7 @@ def video_title(video):
     ("...AI Driven Operatio"), but a title of exactly 100 characters can also be complete. A title at the
     limit is completed from the first line of the description when that starts with the title and
     continues it. Otherwise it is left as it is when it clearly ends (final punctuation, or the description
-    has the whole title at the end of a line or sentence), and marked with an ellipsis, with one warning per video, when it may be cut."""
+    has the whole title at the end of a line or sentence, where a dot must be followed by a space or the end of the line), and marked with an ellipsis, with one warning per video, when it may be cut."""
     raw = video['snippet']['title'] or ""
     title = clean_title(raw)
     if len(raw) != YOUTUBE_TITLE_LIMIT:
@@ -495,7 +496,7 @@ def openai_cleanup(video, transcript, video_id, clean=True):
     """
     Take a messy raw YouTube transcript and return a summary + a cleaned up version.
     This only works if OPENAI_API_KEY is set in the environment.
-    @param video: The video object (title, date and description give context)
+    @param video: The video object (title and description give context)
     @param transcript: The raw transcript of a YouTube video, as plain text
     @param clean: False to only summarise (the cleaned copy would be thrown away, so skip its calls)
     @return: A list containing the summary of the video and the cleaned up transcript
@@ -653,9 +654,9 @@ def description_chapters(description):
 def create_chapters(video, timestamped, video_id):
     """
     Create timestamps and chapters for a YouTube video transcript.
-    The transcript is split into equal time windows (about 10 per hour, at least 3) and the model
+    The transcript is split into equal time windows (about 10 per hour, at least MIN_CHAPTERS + 1) and the model
     names one chapter per window, so the chapters cover the whole video.
-    @param video: The video object (title, date and description give context)
+    @param video: The video object (title and description give context)
     @param timestamped: The transcript with [HH:MM:SS] markers
     @param video_id: The YouTube video ID
     @return: A string containing formatted timestamps and chapters
