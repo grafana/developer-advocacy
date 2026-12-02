@@ -319,11 +319,12 @@ _warned_truncated_titles = set()
 
 def title_looks_finished(title, description):
     """True when a title that is exactly at YouTube's limit is still clearly complete: it ends the way a
-    finished title does, or the description contains it followed by something other than more letters."""
+    finished title does, or the description has it at the end of a line or sentence. A title cut at a space
+    ("...how to monitor your") is followed by more words in the description, so it does not count."""
     if title.endswith(tuple(".!?)]}\"'\u201d\u00bb")):
         return True
-    found = re.search(re.escape(title) + r"(?!\w)", description, flags=re.IGNORECASE)
-    return found is not None
+    pattern = re.escape(title) + r"(?=[ \t]*(?:$|[.!?]))"
+    return re.search(pattern, description, flags=re.IGNORECASE | re.MULTILINE) is not None
 
 
 def video_title(video):
@@ -331,7 +332,7 @@ def video_title(video):
     ("...AI Driven Operatio"), but a title of exactly 100 characters can also be complete. A title at the
     limit is completed from the first line of the description when that starts with the title and
     continues it. Otherwise it is left as it is when it clearly ends (final punctuation, or the description
-    has the whole title), and marked with an ellipsis, with one warning per video, when it may be cut."""
+    has the whole title at the end of a line or sentence), and marked with an ellipsis, with one warning per video, when it may be cut."""
     raw = video['snippet']['title'] or ""
     title = clean_title(raw)
     if len(raw) != YOUTUBE_TITLE_LIMIT:
@@ -616,8 +617,10 @@ MIN_CHAPTERS = 3
 
 def chapter_key(title):
     """Compare chapter titles ignoring case, spacing and punctuation, but keeping letters of any script and
-    the symbols that make a title different ("C++", "C#" and "C" are three titles)."""
-    return re.sub(r"[^\w+#]|_", "", title.casefold())
+    the symbols that make a title different ("C++", "C#" and "C" are three titles, "Tempo 2.0" and "Tempo 20"
+    are two)."""
+    key = re.sub(r"[^\w+#.]|_", "", title.casefold())
+    return re.sub(r"(?<!\d)\.|\.(?!\d)", "", key)
 
 
 def is_generic_title(title):
@@ -674,7 +677,8 @@ def create_chapters(video, timestamped, video_id):
 
     markers = re.findall(r"\[(\d\d):(\d\d):(\d\d)\]", timestamped)
     hours = (int(markers[-1][0]) * 3600 + int(markers[-1][1]) * 60 + int(markers[-1][2])) / 3600 if markers else 0
-    count = max(3, round(10 * hours))
+    # One more window than the minimum, so one dropped window does not discard every chapter of a short video.
+    count = max(MIN_CHAPTERS + 1, round(10 * hours))
 
     chapter_prompt = f"""
     This is one part of a transcript of a Grafana Labs video. It
@@ -695,12 +699,17 @@ def create_chapters(video, timestamped, video_id):
     print(f"Creating chapters for video {video_id}")
     lines = []
     used = {}
-    for _, text in split_windows(timestamped, count):
+    first_window_kept = False
+    for index, (_, text) in enumerate(split_windows(timestamped, count)):
         line = None
+        rejected = None
         for attempt in range(2):
             prompt = chapter_prompt
             if used:
                 prompt += "\nTitles of the earlier chapters (do not repeat any): " + "; ".join(used.values())
+            if rejected:
+                prompt += (f"\nYou answered {rejected!r}, which is generic or repeats an earlier chapter. "
+                           f"Choose a different title that names what is said in this part.")
             candidate = valid_chapters(chat(client, prompt, text, temperature=0.1), text)
             if candidate:
                 first = candidate.splitlines()[0]
@@ -709,14 +718,20 @@ def create_chapters(video, timestamped, video_id):
                     line = first
                     used[chapter_key(title)] = title
                     break
+                rejected = title
         # No usable title: drop the chapter rather than write "Discussion" or repeat an earlier title
         # (the earlier chapter then simply runs on over this part).
         if line is not None:
             lines.append(line)
-    if lines:
-        # YouTube needs the list to start at 00:00:00, also when the first window's chapter was dropped
-        # (the first chapter then runs from the start of the video).
+            if index == 0:
+                first_window_kept = True
+    if lines and first_window_kept:
+        # The first chapter always starts at 00:00:00 for YouTube.
         lines[0] = "00:00:00" + lines[0][8:]
+    elif lines:
+        # The opening has no chapter of its own. A neutral first chapter keeps the list starting at 00:00:00
+        # without giving a later chapter's title to the start of the video.
+        lines.insert(0, "00:00:00 Intro")
     chapters = valid_chapters("\n".join(lines), timestamped)
     # YouTube only shows chapters when there are at least three; dropping repeated or generic titles can
     # leave fewer, and then no chapters are better than a list YouTube ignores.
