@@ -11,7 +11,7 @@ The `transcripts.py` script performs the following operations:
 3. **AI Processing**: Uses OpenAI to:
    - Generate concise summaries of each video
    - Clean up and improve transcript readability (if the cleaned text is still much shorter than the original after a retry, only the raw transcript is written)
-   - Create YouTube-style chapters with timestamps (human-written timestamps in the description are reused; no generic or repeated chapter titles; the list always starts at 00:00:00; none for very short videos)
+   - Create YouTube-style chapters with timestamps (human-written timestamps in the description are reused; no generic or repeated chapter titles; the list always starts at 00:00:00 and has at least three chapters, otherwise there are none; none for very short videos)
 4. **Rate Limiting**: Includes built-in delays to respect API limits:
    - 5-15 second random delays between pagination requests
    - 10-30 second random delays between video processing
@@ -204,5 +204,6 @@ published; that is intentional and not rewritten. YouTube cuts titles at 100 cha
 length is completed from the first line of the description when that line continues it, left as it is when it
 clearly ends (final punctuation, or the description has the whole title), and otherwise marked with an
 ellipsis (…) and a warning logged once per video. The model is not given the publish date, so a summary cannot
-call it the event date; the event type comes from the title and description only.
+call it the event date. The prompts tell the model to take the event type from the title and description only;
+this is not enforced, and the output is not checked.
 Repeated lines in a description (such as a doubled "Thanks for watching!") are written once.

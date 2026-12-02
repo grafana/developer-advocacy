@@ -610,6 +610,10 @@ def is_short_video(timestamped):
     return last_marker_seconds(timestamped) < SHORT_VIDEO_SECONDS
 
 
+# YouTube needs at least this many chapters, the first at 00:00:00, to show them.
+MIN_CHAPTERS = 3
+
+
 def chapter_key(title):
     """Compare chapter titles ignoring case, spacing and punctuation, but keeping letters of any script and
     the symbols that make a title different ("C++", "C#" and "C" are three titles)."""
@@ -638,7 +642,7 @@ def description_chapters(description):
             continue
         entries.append((seconds, match.group(2)))
         last = seconds
-    if len(entries) < 3 or entries[0][0] != 0:
+    if len(entries) < MIN_CHAPTERS or entries[0][0] != 0:
         return None
     return "\n".join(f"{format_timestamp(sec)} {title}" for sec, title in entries)
 
@@ -714,7 +718,11 @@ def create_chapters(video, timestamped, video_id):
         # (the first chapter then runs from the start of the video).
         lines[0] = "00:00:00" + lines[0][8:]
     chapters = valid_chapters("\n".join(lines), timestamped)
-    return chapters or "Chapters not available"
+    # YouTube only shows chapters when there are at least three; dropping repeated or generic titles can
+    # leave fewer, and then no chapters are better than a list YouTube ignores.
+    if not chapters or len(chapters.splitlines()) < MIN_CHAPTERS:
+        return "Chapters not available"
+    return chapters
 
 
 def write_markdown(args, video):

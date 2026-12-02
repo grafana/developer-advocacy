@@ -297,13 +297,13 @@ class ChapterTests(unittest.TestCase):
 
         def fake_chat(client, system, text, temperature):
             first = text.strip().split("]")[0].lstrip("[")
-            return f"{first} Discussion" if first == "00:00:00" else f"{first} Setting up Alloy"
+            return f"{first} Discussion" if first == "00:00:00" else f"{first} Setting up Alloy at {first}"
         with mock.patch.object(t, "openai_key", "k"), mock.patch.object(t.openai, "OpenAI"), \
                 mock.patch.object(t, "chat", side_effect=fake_chat):
             out = t.create_chapters(video(), stamped, "vid")
         self.assertNotIn("Discussion", out)
         # YouTube needs the list to start at 00:00:00, so the first kept chapter moves there.
-        self.assertTrue(out.startswith("00:00:00 Setting up Alloy"))
+        self.assertTrue(out.startswith("00:00:00 Setting up Alloy at 00:"))
 
     def test_generic_title_detection(self):
         self.assertTrue(t.is_generic_title("Discussion"))
@@ -338,13 +338,19 @@ class RepeatedChapterTitleTests(unittest.TestCase):
         self.assertIn("Notebook cells in practice at 00:09:00", titles)
         self.assertTrue(any("Introduction to Grafana Notebooks" in p and "do not repeat" in p for p in prompts))
 
-    def test_a_title_the_model_keeps_repeating_is_dropped_not_written_twice(self):
+    def test_repeats_are_dropped_and_too_few_chapters_left_means_no_chapters(self):
+        """Every window repeats one title, so only one chapter survives. YouTube ignores a list of fewer than
+        three chapters, so the generator reports no chapters instead of writing one."""
         def fake_chat(client, system, text, temperature):
             first = text.strip().split("]")[0].lstrip("[")
             return f"{first} Introduction to Grafana Notebooks"
-        out = self.run_chapters(fake_chat)
-        self.assertEqual(self.titles(out), ["Introduction to Grafana Notebooks"])
-        self.assertTrue(out.startswith("00:00:00 "))
+        self.assertEqual(self.run_chapters(fake_chat), "Chapters not available")
+
+    def test_two_chapters_left_after_dropping_repeats_is_still_no_chapters(self):
+        def fake_chat(client, system, text, temperature):
+            first = text.strip().split("]")[0].lstrip("[")
+            return f"{first} " + ("Alerting rules" if first >= "00:15:00" else "Introduction to Notebooks")
+        self.assertEqual(self.run_chapters(fake_chat), "Chapters not available")
 
     def test_titles_differing_only_in_case_or_punctuation_count_as_repeats(self):
         self.assertEqual(t.chapter_key("Intro to Notebooks!"), t.chapter_key("intro to  notebooks"))
