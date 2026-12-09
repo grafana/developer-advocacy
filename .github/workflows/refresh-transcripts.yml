@@ -36,6 +36,10 @@ on:
 
 permissions: {}
 
+# One run at a time, weekly and regeneration alike: both spend the same daily YouTube quota. With
+# cancel-in-progress false a run that starts while another is running waits (queues) instead of
+# cancelling it. GitHub keeps at most one waiting run per group, so a third run started while one is
+# already waiting replaces the waiting one: start the next regeneration batch after the last finishes.
 concurrency:
   group: refresh-transcripts
   cancel-in-progress: false

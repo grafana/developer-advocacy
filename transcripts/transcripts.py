@@ -11,7 +11,9 @@ import openai
 import sys
 import time
 import random
+import contextlib
 import re
+import urllib.parse
 from datetime import datetime, timedelta, timezone
 
 import captions_api
@@ -480,6 +482,91 @@ def dedupe_description(description):
     return re.sub(r"\n{3,}", "\n\n", "\n".join(kept))
 
 
+# Personal contact links (a speaker's LinkedIn, X, Mastodon, GitHub profile or own site) are not copied
+# from the description into the transcript. Links to Grafana's own accounts, products, docs, blogs,
+# repositories and other content are kept.
+OFFICIAL_HANDLES = {"grafana", "grafanalabs", "grafana-labs", "grafana_labs", "grafanacon", "k6_io", "k6io",
+                    "grafana_k6", "grafanak6", "grafana-community", "grafanacommunity"}
+CONTACT_HEADING = re.compile(
+    r"^\s*(?:contact|contacto|contato|contacts|contactos|connect with)\b[^:\n]*:\s*$",
+    re.IGNORECASE)
+URL_PATTERN = re.compile(r"https?://[^\s<>\"')\]]+")
+
+
+def is_personal_link(url):
+    """True for a link to a person's own social profile: LinkedIn /in/, an X/Twitter, Instagram, TikTok,
+    Threads or Facebook account, a Mastodon or Bluesky profile, or a GitHub user (not a repository)
+    that is not one of Grafana's own accounts."""
+    parsed = urllib.parse.urlparse(url)
+    host = parsed.netloc.lower().split(":")[0]
+    host = host[4:] if host.startswith("www.") else host
+    parts = [p for p in parsed.path.split("/") if p]
+    first = parts[0].lower().lstrip("@") if parts else ""
+    if first in OFFICIAL_HANDLES:
+        return False
+    if host.endswith("linkedin.com"):
+        return first in ("in", "pub")
+    if host in ("x.com", "twitter.com", "instagram.com", "tiktok.com", "threads.net", "facebook.com",
+                "mobile.twitter.com"):
+        return bool(parts) and first not in ("hashtag", "search", "events", "i", "intent", "share", "explore")
+    if host == "bsky.app":
+        return len(parts) >= 2 and parts[0] == "profile" and parts[1].split(".")[0].lower() not in OFFICIAL_HANDLES
+    if host == "github.com":
+        return len(parts) == 1
+    # Mastodon and similar: https://<instance>/@user
+    return bool(parts) and parts[0].startswith("@") and len(parts) == 1
+
+
+def is_official_link(url):
+    """True for a link on a Grafana domain or to one of Grafana's own accounts or repositories."""
+    parsed = urllib.parse.urlparse(url)
+    host = parsed.netloc.lower().split(":")[0]
+    if host == "grafana.com" or host.endswith((".grafana.com", "grafana.net", "k6.io")):
+        return True
+    parts = [p for p in parsed.path.split("/") if p]
+    return bool(parts) and parts[0].lower().lstrip("@") in OFFICIAL_HANDLES
+
+
+def strip_personal_links(description):
+    """The description without personal contact links. In a "Contact <name>:" block every link that is
+    not Grafana's own is dropped (the block can hold a personal site, which no URL pattern recognises),
+    and the heading goes too when nothing is left under it. Elsewhere a line that is only a label and a
+    personal profile link is dropped, and a personal link inside other text is removed from it."""
+    kept, block = [], None
+    for line in (description or "").splitlines():
+        if CONTACT_HEADING.match(line):
+            block = [line]
+            continue
+        urls = [u.rstrip(".,;:!?") for u in URL_PATTERN.findall(line)]
+        if block is not None:
+            if urls:
+                if all(is_official_link(u) for u in urls):
+                    block.append(line)
+                continue
+            if len(block) > 1:
+                kept.extend(block)
+            block = None
+        personal = [u for u in urls if is_personal_link(u)]
+        if personal:
+            for url in personal:
+                line = line.replace(url, "")
+            remainder = line.strip(" \t-*\u2022|:,")
+            # What is left is only a label such as "LinkedIn:" or an emoji.
+            if not URL_PATTERN.search(line) and len(remainder) <= 30 and not remainder.endswith((".", "!", "?")):
+                continue
+            line = re.sub(r"[ \t]{2,}", " ", line).rstrip()
+        kept.append(line)
+    if block is not None and len(block) > 1:
+        kept.extend(block)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip("\n")
+
+
+def public_description(video):
+    """The description as it is written to the transcript and given to the model: duplicate lines and
+    personal contact links removed."""
+    return dedupe_description(strip_personal_links(video['snippet'].get('description', '')))
+
+
 def clean_title(title):
     """Collapse the runs of spaces YouTube titles can carry ("02   Grafana   ObservabilityCON")."""
     return re.sub(r"\s+", " ", title or "").strip()
@@ -574,10 +661,9 @@ def chunk_text(text, limit=CLEANUP_CHUNK_CHARS):
 
 
 def video_context(video):
-    snippet = video["snippet"]
     return (
         f"Video title: {video_title(video)}\n"
-        f"Description: {snippet['description']}"
+        f"Description: {public_description(video)}"
     )
 
 
@@ -591,6 +677,56 @@ def chat(client, system, user, temperature):
         temperature=temperature,
     )
     return response.choices[0].message.content
+
+
+# Speaker labels the cleanup may write at the start of a line: "**Marty:**", "**Marty**:", "- **Zack:**", or a
+# plain "Marty: \"...\"" before a quote, "Speaker 1:", "Host:".
+BOLD_LABEL = re.compile(r'^(\s*(?:[-*>]\s+)?)(?:\*\*|__)([^*_:\n]{1,40}?)(?::\s*(?:\*\*|__)|(?:\*\*|__)\s*:)\s*(.*)$')
+PLAIN_LABEL = re.compile(
+    r'^(\s*(?:[-*>]\s+)?)((?:speaker|host|guest|moderator|interviewer|audience(?: member)?)(?:\s*\d+)?'
+    r'|[A-Z][\w.\'-]*(?:\s+[A-Z][\w.\'-]*){0,2}(?=:\s*["\u201c]))\s*:\s*(.*)$', re.IGNORECASE)
+MARKDOWN_HEADING = re.compile(r"^\s*#{1,6}\s+(.*?)\s*#*\s*$")
+QUOTED = re.compile(r'^["\u201c](.*)["\u201d]$')
+
+
+def normalized_words(text):
+    return " ".join(re.sub(r"[^\w]+", " ", text.lower()).split())
+
+
+def label_in_source(label, source):
+    """True when the source text itself labels a speaker this way ("MARTY:" or ">> Marty")."""
+    name = re.escape(" ".join(label.split()))
+    return re.search(rf"(?:^|[\s>])(?:>>\s*)?{name}\s*:", source, re.IGNORECASE) is not None or \
+        re.search(rf">>\s*{name}\b", source, re.IGNORECASE) is not None
+
+
+def remove_invented_structure(cleaned, source):
+    """Remove the speaker labels and headings the cleanup added that are not in `source`.
+
+    YouTube captions do not say who is speaking, so a label such as "**Zack:**" is a guess that can
+    turn the host addressing Zack into a quote from him. A label is kept only when the source has it.
+    The text after a removed label is kept, without the quotation marks the label came with. A heading
+    is kept as plain text when its words are in the source, and dropped when the cleanup made it up."""
+    source_words = f" {normalized_words(source)} "
+    lines = []
+    for line in cleaned.splitlines():
+        heading = MARKDOWN_HEADING.match(line)
+        if heading:
+            words = normalized_words(heading.group(1).replace("**", ""))
+            if words and f" {words} " in source_words:
+                lines.append(heading.group(1))
+            continue
+        match = BOLD_LABEL.match(line) or PLAIN_LABEL.match(line)
+        if match and not label_in_source(match.group(2), source):
+            prefix, rest = match.group(1), match.group(3).strip()
+            quoted = QUOTED.match(rest)
+            if quoted:
+                rest = quoted.group(1).strip()
+            line = f"{prefix}{rest}"
+            if not rest:
+                continue
+        lines.append(line)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
 def openai_cleanup(video, transcript, video_id, clean=True):
@@ -636,6 +772,12 @@ def openai_cleanup(video, transcript, video_id, clean=True):
     Stay as close to the original transcript as possible but make it more readable. Do not
     interpret, summarise, add, or remove any words unless they are filler words. Fix only obvious
     mishearings of product and project names. Output the whole part you were given and nothing else.
+
+    The transcript does not say who is speaking. Do not add speaker labels or names (such as
+    "**Marty:**" or "Host:"), do not put anyone's words in quotation marks as theirs, and do not add
+    headings. When someone is addressed by name ("Zack, do you want to add a link?"), keep the name
+    where it was said; it does not mean that person is speaking. Keep a speaker label only where the
+    transcript itself has one.
     {CONTEXT_RULES}
     {GLOSSARY}
     {context}
@@ -653,7 +795,7 @@ def openai_cleanup(video, transcript, video_id, clean=True):
                 print(f"WARNING: cleanup of a chunk of {video_id} is still much shorter than its input; "
                       f"falling back to the raw transcript only.")
                 return [summary, None]
-        cleaned_chunks.append(cleaned.strip())
+        cleaned_chunks.append(remove_invented_structure(cleaned, chunk))
 
     return [summary, "\n\n".join(cleaned_chunks)]
 
@@ -883,7 +1025,7 @@ def write_markdown(args, video, filename=None, regenerating=False):
 
     published = get_publish(video)
     title = video_title(video)
-    description = dedupe_description(video['snippet']['description'])
+    description = public_description(video)
     transcript = video.get('transcript', '')
 
     if transcript == '':
@@ -910,30 +1052,36 @@ def write_markdown(args, video, filename=None, regenerating=False):
     # Write to a temp file in the same directory and rename it into place: dedupe on the video ID means a
     # partial file left by a crash would block the video for good.
     temp_name = f"{filename}.tmp"
-    with open(temp_name, "w") as file:
-        file.write(f"# {title}\n\n")
-        file.write(f"Published on {published}\n\n")
-        file.write(f"## Description\n\n{description}\n\n")
-        file.write(f"URL: {url}\n\n")
+    try:
+        with open(temp_name, "w") as file:
+            file.write(f"# {title}\n\n")
+            file.write(f"Published on {published}\n\n")
+            file.write(f"## Description\n\n{description}\n\n")
+            file.write(f"URL: {url}\n\n")
     
-        file.write("## Summary\n\n") 
-        file.write(f"{summary}\n\n")
+            file.write("## Summary\n\n") 
+            file.write(f"{summary}\n\n")
         
-        if chapters:
-            file.write("## Chapters\n\n")
-            file.write(f"{chapters}\n\n")
+            if chapters:
+                file.write("## Chapters\n\n")
+                file.write(f"{chapters}\n\n")
         
-        if cleaned_up:
-            # Don't write a heading because OpenAI was instructed to output markdown.
-            file.write(f"{cleaned_up}\n\n")
+            if cleaned_up:
+                # Don't write a heading because OpenAI was instructed to output markdown.
+                file.write(f"{cleaned_up}\n\n")
 
-        # TODO: if we're happy with OpenAI output, this is extraneous and can go.
-        # The YouTube transcripts are uhm ah well excessively uhm ah accurate.
-        file.write("## Raw YouTube Transcript\n\n")
-        file.write(f"{transcript}\n\n")
-        file.flush()
-        os.fsync(file.fileno())
-    os.replace(temp_name, filename)
+            # TODO: if we're happy with OpenAI output, this is extraneous and can go.
+            # The YouTube transcripts are uhm ah well excessively uhm ah accurate.
+            file.write("## Raw YouTube Transcript\n\n")
+            file.write(f"{transcript}\n\n")
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temp_name, filename)
+    except BaseException:
+        # Leave no half-written temp file behind; the existing transcript (if any) is untouched.
+        with contextlib.suppress(OSError):
+            os.remove(temp_name)
+        raise
 
     print(f"Successfully wrote transcript for video {video_id} to {filename}")
 
