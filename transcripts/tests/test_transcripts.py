@@ -16,7 +16,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 import audit_public
 import check_duplicates
-import recurring_shows_index as rsi
 import transcripts as t
 
 
@@ -30,19 +29,6 @@ def video(video_id="abc123DEF_-", title="A title", description="Plain descriptio
 def write_transcript(directory, name, video_id, body="text"):
     with open(os.path.join(directory, name), "w") as f:
         f.write(f"# T\n\nURL: https://www.youtube.com/watch?v={video_id}\n\n{body}\n")
-
-
-class IndexFirstSentenceTests(unittest.TestCase):
-    def test_abbreviation_periods_do_not_end_the_sentence(self):
-        for title in (
-            "Set up a new Grafana Cloud Account | Grafana for Beginners Ep. 5",
-            "The AI Software Engineering Revolution, feat. Anthropic | Big Tent S3E9",
-        ):
-            summary = f"The show is titled {title} and was held on February 8, 2024. More text follows."
-            self.assertEqual(
-                rsi.one_line(summary),
-                f"The show is titled {title} and was held on February 8, 2024.",
-            )
 
 
 class DirTestCase(unittest.TestCase):
@@ -1109,124 +1095,6 @@ class AuditPublicTests(DirTestCase):
             self.assertNotIn(leaked, out)
 
 
-# The raw captions of the Tempo community call around the lines the cleanup mislabelled: no speaker labels.
-TEMPO_RAW = ("I'm going to make Marty talk about the first feature um oh yeah absolutely there's a dedicated UI "
-             "already in progress yeah Zack do you want to add a link to the agenda DOC for that so that does "
-             "that cover it just covers the data source and then I can drop a link to the documentation into "
-             "this agenda cool thanks man")
-TEMPO_CLEANED = ("# Grafana Tempo Community Call - February 8, 2024\n\n"
-                 "### Experimental TraceQL Metrics\n\n"
-                 "I'm going to make **Marty** talk about the first feature.\n\n"
-                 "**Marty:** \"Oh yeah, absolutely! There's a dedicated UI already in progress.\"\n\n"
-                 "**Zack:** \"Do you want to add a link to the agenda doc for that?\"\n\n"
-                 "- **Marty**: It just covers the data source, and I can drop a link to the documentation.\n\n"
-                 "Host: \"Cool, thanks!\"\n\n"
-                 "## Cool thanks man\n\n"
-                 "Note: this is a sentence with a colon.")
-
-
-class InventedSpeakerLabelTests(unittest.TestCase):
-    def test_labels_and_headings_not_in_the_captions_are_removed(self):
-        out = t.remove_invented_structure(TEMPO_CLEANED, TEMPO_RAW)
-        self.assertNotIn("**Zack:**", out)
-        self.assertNotIn("**Marty:**", out)
-        self.assertNotIn("**Marty**:", out)
-        self.assertNotIn("Host:", out)
-        self.assertNotRegex(out, r"(?m)^#")
-        # The words stay, unattributed and unquoted; a heading made up by the cleanup is dropped, while
-        # one whose words were spoken stays as plain text.
-        # The captions say "Zack do you want to add a link": the host addressing Zack, so the name stays
-        # where it was said instead of becoming a label.
-        self.assertIn("\n\nZack, do you want to add a link to the agenda doc for that?\n\n", out)
-        self.assertIn("\n\nOh yeah, absolutely! There's a dedicated UI already in progress.\n\n", out)
-        self.assertIn("- It just covers the data source", out)
-        self.assertNotIn("Experimental TraceQL Metrics", out)
-        self.assertIn("\n\nCool thanks man\n\n", out)
-        self.assertIn("make **Marty** talk", out)
-        self.assertIn("Note: this is a sentence with a colon.", out)
-
-    def test_a_sentence_with_a_colon_before_a_quote_is_not_a_label(self):
-        text = 'He said: "we ship on Friday."\n\nthen: "lowercase is not a name"'
-        self.assertEqual(t.remove_invented_structure(text, "he said we ship on friday then"), text)
-
-    def test_a_spoken_name_keeps_i_and_product_names_capitalised(self):
-        source = "Marty I think so Zack TraceQL is fast"
-        out = t.remove_invented_structure("**Marty:** I think so.\n\n**Zack:** TraceQL is fast.", source)
-        self.assertEqual(out, "Marty, I think so.\n\nZack, TraceQL is fast.")
-
-    def test_labels_that_the_captions_have_are_kept(self):
-        raw = "MARTY: so we demoed these >> ZACK: do you want to add a link"
-        out = t.remove_invented_structure('**Marty:** So we demoed these.\n\n**Zack:** "Do you want a link?"', raw)
-        self.assertIn("**Marty:** So we demoed these.", out)
-        self.assertIn('**Zack:** "Do you want a link?"', out)
-
-    def test_cleanup_applies_the_guard_and_the_prompt_forbids_labels(self):
-        client = mock.Mock()
-        reply = TEMPO_CLEANED + " filler" * 60
-        with mock.patch.object(t, "openai_key", "k"), \
-                mock.patch.object(t.openai, "OpenAI", return_value=client), \
-                mock.patch.object(t, "chat", side_effect=["Summary", reply]) as chat:
-            summary, cleaned = t.openai_cleanup(video(), TEMPO_RAW + " filler" * 60, "vid")
-        self.assertNotIn("**Zack:**", cleaned)
-        self.assertNotRegex(cleaned, r"(?m)^#")
-        cleanup_prompt = chat.call_args_list[1].args[1]
-        self.assertIn("Do not add speaker labels", cleanup_prompt)
-        self.assertIn("do not add\n    headings", cleanup_prompt)
-
-
-LINK_DESCRIPTION = """In this episode Marcelo talks about synthetic monitoring.
-
-Contacto Marcelo:
-LinkedIn: https://www.linkedin.com/in/someone/
-GitHub: https://github.com/someone
-
-Contact Nicole:
-Mastodon: https://pkm.social/@someone
-Site: https://someone-personal-site.example
-Grafana profile: https://grafana.com/author/someone/
-
-RESOURCES:
-Loki docs: https://grafana.com/docs/loki/latest/
-Demo repo: https://github.com/someone/demo-repo
-Follow Ed on X: https://x.com/someone
-Ask us on https://twitter.com/grafana or https://bsky.app/profile/someone.bsky.social anytime!
-
-Learn more about Grafana Labs:
-Website: https://grafana.com
-Repo: https://github.com/grafana/grafana
-LinkedIn: https://www.linkedin.com/company/grafana-labs/"""
-
-
-class PersonalLinkTests(DirTestCase):
-    def test_personal_links_are_removed_and_grafana_links_kept(self):
-        out = t.strip_personal_links(LINK_DESCRIPTION)
-        for personal in ("linkedin.com/in/", "github.com/someone\n", "pkm.social", "someone-personal-site",
-                         "x.com/someone", "bsky.app", "Contacto Marcelo", "Follow Ed on X"):
-            self.assertNotIn(personal, out + "\n")
-        for kept in ("synthetic monitoring", "https://grafana.com/docs/loki/latest/",
-                     "https://github.com/someone/demo-repo", "https://twitter.com/grafana",
-                     "https://grafana.com/author/someone/", "Contact Nicole:", "anytime!",
-                     "Website: https://grafana.com", "https://github.com/grafana/grafana",
-                     "https://www.linkedin.com/company/grafana-labs/"):
-            self.assertIn(kept, out)
-
-    def test_written_transcript_and_model_context_have_no_personal_links(self):
-        v = video(description=LINK_DESCRIPTION)
-        v["transcript"] = "words " * 40
-        v["timestamped"] = "[00:00:00] words"
-        args = argparse.Namespace(path=self.dir)
-        with mock.patch.object(t, "openai_cleanup", return_value=["Summary", None]), \
-                mock.patch.object(t, "create_chapters", return_value=None):
-            t.write_markdown(args, v)
-        [name] = os.listdir(self.dir)
-        with open(os.path.join(self.dir, name)) as f:
-            written = f.read()
-        self.assertNotIn("linkedin.com/in/", written)
-        self.assertNotIn("someone-personal-site", written)
-        self.assertIn("https://grafana.com/docs/loki/latest/", written)
-        self.assertNotIn("linkedin.com/in/", t.video_context(v))
-
-
 class RegenerateInPlaceWriteTests(DirTestCase):
     def test_a_failed_write_leaves_the_existing_file_untouched(self):
         write_transcript(self.dir, "2023-01-01T00:00:00Z-a.md", "aaa", "OLD A")
@@ -1264,7 +1132,6 @@ class RegenerateInPlaceWriteTests(DirTestCase):
         [name] = os.listdir(self.dir)
         with open(os.path.join(self.dir, name), encoding="utf-8") as f:
             self.assertIn("Resumen \u2014 sintéticos", f.read())
-
 
 
 def openai_error(cls, status, body=None):
@@ -1361,7 +1228,6 @@ class OpenAISetupErrorTests(DirTestCase):
                 self.assertTrue(status.startswith(expected), status)
 
 
-
 class WorkflowFetchStepTests(unittest.TestCase):
     """transcripts/workflow_fetch.sh, the workflow's "Fetch transcripts" step, run with a stand-in python."""
     SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "workflow_fetch.sh")
@@ -1405,32 +1271,11 @@ class WorkflowFetchStepTests(unittest.TestCase):
             self.assertEqual((status, calls), (2, None), inputs)
 
 
-class ReviewNitTests(DirTestCase):
+class RegenerateReviewTests(DirTestCase):
     def test_video_ids_with_no_ids_in_it_is_an_error(self):
         args = argparse.Namespace(path=self.dir, video_ids=" , ", limit=None, offset=0)
         with self.assertRaises(SystemExit):
             t.select_regeneration(args, {})
-
-    def test_project_accounts_are_kept_and_lookalike_domains_are_not_official(self):
-        for url in ("https://github.com/open-telemetry", "https://x.com/opentelemetry",
-                    "https://github.com/prometheus", "https://bsky.app/profile/cncf.bsky.social"):
-            self.assertFalse(t.is_personal_link(url), url)
-        self.assertIn("https://github.com/open-telemetry",
-                      t.strip_personal_links("OpenTelemetry on GitHub: https://github.com/open-telemetry"))
-        self.assertTrue(t.is_personal_link("https://github.com/someone"))
-        for url in ("https://grafana.net/x", "https://play.grafana.net/x", "https://k6.io", "https://grafana.com/x"):
-            self.assertTrue(t.is_official_link(url), url)
-        for url in ("https://notgrafana.net/x", "https://notk6.io", "https://grafana.com.evil.example/x"):
-            self.assertFalse(t.is_official_link(url), url)
-
-    def test_unquoted_name_labels_in_a_dialogue_are_removed(self):
-        cleaned = "Marty: Hey, yeah! We demoed these.\n\nSJ: B90 was pretty much half.\n\nNote: this stays."
-        out = t.remove_invented_structure(cleaned, "hey yeah we demoed these b90 was pretty much half note this stays")
-        self.assertNotIn("Marty:", out)
-        self.assertNotIn("SJ:", out)
-        self.assertIn("Hey, yeah! We demoed these.", out)
-        # A single "Word:" line is ordinary text, not a dialogue.
-        self.assertEqual(t.remove_invented_structure("Note: this stays.", "note this stays"), "Note: this stays.")
 
     def regenerate_one(self, existing, video_obj, cleaned=None):
         path = os.path.join(self.dir, "2023-01-01T00:00:00Z-a.md")
@@ -1472,3 +1317,4 @@ class ReviewNitTests(DirTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

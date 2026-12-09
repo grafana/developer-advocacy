@@ -1,9 +1,5 @@
 # How the LGTM Stack changed the observability culture at Wise Payments | ObservabilityCON 2023
 
-Published on 2023-11-17T17:52:25Z
-
-## Description
-
 The observability team at Wise Payments – Europe’s leader in cross-border money transfers – had long provided the company’s developers access to a multitude of tools. 
 
 But as costs and complexity increased, Ibukun Itimi, Engineering Lead for Observability and Andrew Brown, Reliability Squad Lead, saw an opportunity to change not only the tools they were using, but also the observability culture. 
@@ -24,125 +20,11 @@ Chapters:
 20:25 Excitement around future Grafana offerings 
 23:21 Learn more about Wise Payments' engineering team
 
+Published on 2023-11-17T17:52:25Z
+
 URL: https://www.youtube.com/watch?v=RSTb8IW4v74
 
-## Summary
-
-In the talk "How the LGTM Stack changed the observability culture at Wise Payments" at ObservabilityCON 2023, speakers Ibukun Itimi, Engineering Lead for Observability, and Andrew Brown, Reliability Squad Lead, discussed the transformation of observability practices at Wise Payments. They highlighted the adoption of the Grafana LGTM Stack, which includes tools like Grafana, Mimir, Tempo, and Loki, to improve the observability culture and provide a more product-focused approach for their engineering teams. Key takeaways included the importance of open-source solutions, the need for a unified user experience, and the ongoing evolution of their observability stack to handle increasing data volumes efficiently. The speakers emphasized the balance between building in-house capabilities and potential partnerships with vendors to support Wise's mission of providing cost-effective cross-border money transfers.
-
-Topics: Observability, Grafana, LGTM Stack, Mimir, Tempo, Loki, Engineering Culture, Open Source Solutions.
-
-## Chapters
-
-00:00:00 Introductions
-00:00:43 About Wise Payments
-00:01:42 Wise Payments' architecture evolution
-00:04:44 The challenges that needed to be addressed
-00:07:17 Wise Payments' thought process in selecting a new approach
-00:10:53 Building a true platform for Wise Payments' engineers
-00:14:37 Measuring value
-00:16:10 Creating a great user experience for engineers
-00:17:50 What's next? Thinking about the future of observability at Wise Payments
-00:20:25 Excitement around future Grafana offerings
-00:23:21 Learn more about Wise Payments' engineering team
-
-Hi, everyone. So yes, today our talk is going to be about how the LGTM stack changed the observability culture at Wise. My name is Andy. The question was, where are you from? I'm from England; it's not very exciting. One thing I really enjoy is going to watch a day of test cricket at Lords, which is a cricket ground. I'm the squad lead at Wise, and I've worked there for just over four and a half years. 
-
-On stage with me is Ibukun. 
-
-Hi, I'm Ibukun. I'm from Nigeria, and during the weekends, I'm typically working on building my community or finding the next adventure. 
-
-Cool, thank you. So yeah, we're both from Wise. At Wise, we have a very clear mission: Money Without Borders—instant, convenient, transparent, and eventually free. Wise was founded in 2011, and we specialize in cross-border payment transfers. We currently have approximately 16 million customers and move over 9 billion GBP in cross-border volume per month. We allow our customers to move their money in over 50 currencies, and we've grown to over 5,000 employees. Within that 5,000, we have an engineering function of about 800 people.
-
-In today's talk, we're going to go through the origins of observability at Wise, the journey that we've been on, and then talk a little bit about what's next. 
-
-First, some context. The Wise technology journey will have a very familiar feel to it. It started out as a monolith hosted in a data center, and as new services were added, the company began to grow. Monitoring was originally provided by leveraging tools such as Zabbix, Graphite, and a vendor. Over time, additional tools were added to cover things like measuring our uptime availability, some synthetic testing, and managing on-call. These additional tools were there to ensure that as we were growing, we could identify our issues, be notified of them, and ultimately go and fix them. This was working pretty well for a while, but Wise kept growing, and that speed of growth meant that the company had to rethink its architecture and how it was hosted. The outcome included, as expected, a move to the cloud. We also decided to go all in on a microservice architecture, leveraging Kubernetes and containers.
-
-What did that mean for our monitoring stack? The change in technology required a different approach and gave us a chance to review our tooling and our approach to monitoring and logging. This is what I like to think of as the beginning of the observability journey at Wise. We began by creating a team called Observability, which had a very clear mission: to make Wise observable. 
-
-First, we changed our tooling to reflect the new and growing requirements. We phased out some of the original tools and replaced them with Prometheus and Thanos for metrics. We added Alertmanager for alerting, increased our footprint on Elasticsearch for logs, productionized our Grafana offering for dashboards, and added Jaeger for tracing. All of these new offerings gave our engineers greater visibility into their services. 
-
-Secondly, we decided to instrument the code. We created a library and unified the data emitted from these various services, ensuring that we had a standardized format as all this data flowed into our new observability stack. 
-
-Thirdly, we pushed for adoption through Tech Talks, documentation, day-to-day support, and by starting to provide some dashboards for free. Over a couple of years, we had our product teams using the new suite of tools, and Wise was becoming observable. 
-
-But our story doesn't finish there because Wise continued to scale fast. As Wise grew, the Observability team faced three challenges: the volume of data, the maintenance burden, and the deteriorating customer experience. 
-
-Let's quickly go through each of these. As Wise grew, so did the demands of the observability stack, leading to more data, more queries, and increasing diversity in data sets. This meant more alerts, more metrics, more logs, and new use cases from different parts of the business. The challenge the team faced was that we were starting to hit limits; we needed to regularly scale our resources or begin sharding the different data sets. Additionally, the latency of getting all that data from ingest into storage and sending it back to our customers was increasing. We had to start reducing the number of open indices, reducing retention, and increasing aggregation.
-
-The second challenge was that new accounts and new environments were being added often, which meant more deployments to maintain and longer, increasingly complex upgrade cycles. We had to replicate our infrastructure and right-size each resource. For the team, on-call was becoming a full-time role.
-
-The third challenge was that while we continued to meet our original objectives of making Wise observable, the actual experience of our engineers when using the stack wasn't ideal. We had additional tools for on-call, error tracking, synthetic testing, profiling, uptime monitoring, database querying, and frontend tracking. Ultimately, all of these distinct tools started to increase the time it took to restore during an incident. An example here is an alert from your on-call system, or maybe you got your alert via Slack, and then you went to your dashboard, or maybe you went to your error tracking and then to your logs. We ended up with 15 distinct UIs for our engineers, which led to context-switching time and wasted effort hopping from metric-driven alerts to logs to get trace IDs. 
-
-So efforts in the team began to focus on joining the dots together and creating a more seamless experience. Rather than try to solve each of these three challenges individually, we decided to pause and ask ourselves if it was time for a different approach. 
-
-With that, I'll hand over to Ibukun. 
-
-Alright. Thanks, Andy, for walking us through the team's journey until now. Obviously, a lot of work has gone into observability at Wise, but we really needed to think about what was next. At this point, we took a step back to evaluate what was important to the team. It came down to a few things: we wanted observability that was open source, cost-efficient, scalable, but most importantly, properly supported. We wanted to create a unified experience for our engineers, giving them observability out of the box and alerting dashboards that make their experience a lot easier. 
-
-Grafana was easily our tool of choice. Throughout our journey, we've worked with the Grafana engineers to ensure that we're making the right decisions in our implementation. We've really seen them as a partner that has supported our growth. Given our large volume of data, we looked at the fact that we're using S3 as our backend, meaning that as we continue to grow our data, our cost doesn't scale exponentially. Because Grafana is so dedicated to evolving the product, we knew that as we continued to grow and as the industry changed, we would have a partner that would support us through that journey. 
-
-Given our decision to go open source with Grafana as a partner, we dubbed our mission "becoming Wise's observability vendor." It's not a term we take lightly, but we use it to gauge our performance and make decisions on what the team is going to be working on and how we implement.
-
-what we're going to work on. Given the vendor model, you sort of think about a few things that a vendor promises you when you're onboarded to them. They promise you that they're going to scale as your data grows. They promise you that they're going to give you a set of service offerings that have very specific values and usually would have an SLA attached to them. They also promise you some level of user experience. These were things that we decided to focus on as a team to dictate how we continue to evolve observability at Wise.
-
-Throughout the rest of this talk, I'm going to discuss these three things: what we're doing and what the team plans to achieve given these three pillars. 
-
-For scale, the question we've always asked ourselves is, can we handle 10x? This thinking has paid off because many of the decisions that the team made years ago support the data that we have today. However, you can never really support your future scale 100%. The most you can do is make decisions that make it easier to adjust as your data grows. Even though we support the data that we have today, we're thinking about what's next. How can we continue to evolve and support Wise's scale? Our data continues to grow exponentially, and the data that you see is what we process on a daily basis. This is just 2x what we had last year. 
-
-At every point when we ask ourselves if we can handle 10x, we are obviously not very far away from that. It's a question that we have to keep asking ourselves because we know that in a few years, we're going to reach that point. The team continues to think about scale on a team level, but we are part of a larger tribe platform tribe at Wise. Generally, as a tribe, we're starting to think about how we can provide a true platform to our engineers—a platform that comes out of the box with everything they need. 
-
-We are working with teams like our compute team, our connect team, CICD, and cloud foundations to ensure that the platform we give to our engineers is well supported, scalable, and meets their day-to-day needs. Currently, we are working on a re-architecture of our observability infrastructure, moving towards this vendor model that we've discussed. 
-
-Usually, a vendor provides a set of endpoints for data collection and presentation. They would give you a few commands, and you would be able to get your observability up and running. We wanted to adopt that model of having endpoints that we use to receive data from any cluster or piece of infrastructure, in such a way that our engineers don't have to worry about the underlying processes. We provide them with a set of commands, or they deploy their applications to Kubernetes, and out of the box, they can achieve observability.
-
-Given this endpoint model, we also wanted to adopt Mimir, Tempo, and Loki. We are migrating from Thanos to Mimir, which helps us scale how we manage our infrastructure since they are deployed in similar ways. This migration resolves some of the maintenance problems that Andy talked about earlier by reducing our infrastructure footprint while scaling our data handling capabilities. Since we can scale the different components independently, our costs do not have to grow exponentially; we are only scaling what we need at any given time, making efficient use of our resources.
-
-Another benefit is that we can reduce our lead time from when someone requests observability to when they become observable. By providing a set of endpoints, users can send their data to us and have it up and running quickly. We also considered that when sending data, it comes from different environments, and we want our engineers to interact with that data in intuitive ways. By leveraging multi-tenancy on the Grafana side, we can present data regardless of whether it comes from production, staging, or sandbox environments in a way that makes sense for engineers.
-
-One of the most important pieces is the migration from Thanos to Mimir because we have a huge volume of metrics and have faced scaling issues in the past. Making that migration is key for us to continue to scale as our data grows.
-
-The second aspect we discussed is our service offerings and our SLOs. When implementing something, you don't want to do it just because it's the newest technology on the market. You want to think about the value behind why you're implementing it and what that means for your engineers. We want to ensure that we are providing value and benchmarking our performance by asking if what we've provided works for our engineers' use cases and meets the performance levels we aim to achieve.
-
-With everything we adopt and the changes we make, we are focused on how we can measure value. For metrics, how do we know that our users can query their data in a timely manner? How do we know that we are providing the right data? We conducted internal work to review the metrics we have and identify which ones accurately depict our user experience. If we can measure this, we can make informed decisions about what to prioritize each quarter based on user experience.
-
-Measuring our SLOs is a practice we are adopting to prioritize our work and focus as a team. This is critical for our engineers to gain visibility into their systems. Reliability is a huge part of Wise's business, and we take it very seriously. By measuring this, we know whether we are providing adequate support to our engineers.
-
-The last aspect we have is user experience. If we get the first two things right—scaling and providing value—we would achieve high user experience and high NPS, which we measure during our engineering survey. However, we didn't want to stop there. We wanted to enhance our UX further. 
-
-One key aspect we heard a lot about at this conference is providing that "one pane of glass." We want to reduce the complexity for our engineers in finding and interacting with their data. More importantly, we want to chart a golden path. It goes beyond just having all of your data in Grafana; it's about how to connect metrics, logs, and traces. How do you make sense of everything to troubleshoot or understand your system's performance? 
-
-By taking advantage of some of the features that Grafana provides, such as linking data between these three sources and exploring correlations since Grafana 10, we have been prioritizing these initiatives to enhance our observability culture at Wise.
-
-Sort of create this unified user experience for our engineers. The other thing is that this also impacts adoption because the more engineers can use their data together, the more they are incentivized to actually adopt new things that we introduce to them as a team. Again, that sort of brings a sense of value to the team who is doing the work, that we're not just implementing new things, but we're bringing these new things as a part of a lifecycle that enriches our engineers' observability experience.
-
-Well, in a perfect world, if we had all of this, our story wouldn't still be done. We still have more work to do. And so we think about the future, and we believe that even though we're making the right choices today, there are still a few things that we need to think about in the future. The first thing is culture. Wise's observability culture has obviously evolved over the years as the team continues to evolve our stack and our processes. 
-
-There are a few things that we factor into what we term culture. The first thing you have is your people, your processes, and your products. The people aspect relies heavily on your engineers' ability to use your tools and actually have best practices that you as a team want to push. Being able to work with engineers to really solve their problems and to also work as partners to say, "This is the observability best practice, and this is how we're going to enable you to follow it," is quite important. 
-
-It's very important to note at this point that your people go beyond just your engineering team. There are other people in the organization, such as product managers and customer success, who can take advantage of the data that you're collecting. We're collecting such a huge amount of data; it makes sense to be able to use that to impact the business across the company.
-
-The next thing that we think about is process. How do we provide support to our engineers? How do we ease the onboarding process for people to be able to quickly and easily adopt observability? This impacts how widespread we can go across the organization and the completeness of our observability as well. 
-
-The final thing is the product. For the product, you're thinking about how to provide a top-notch product to our engineers. Ultimately, if the product doesn't work or doesn't fit their use case, then they're not going to adopt it, plain and simple. We want to ensure that we're concentrating on our people, process, and product to increase the adoption of the observability culture at Wise.
-
-The next thing is the evolution of our stack. Observability is a fast-evolving industry. It's a fast-moving world, and we know that with the adoption of new trends or the emergence of new trends, it improves how much visibility and understanding you're able to get into your system. We have our eyes on a few things that Grafana is releasing, and it's exciting to be here and hear about the future of the product. 
-
-We know that even though we're being cautious in our approach to introducing new things—because we're a financial company and responsible for people's money, which is not a responsibility we take lightly—we also know that if we don't keep up with what's available in the industry, we start to fall behind. This means we might not be providing the best product to our engineers. 
-
-As new things come up, we start to think about the value they will provide to our engineers and how we can bring this into our ecosystem. The final thing we're thinking about is balance. It takes a lot of work to maintain and build your own infrastructure and observability, especially at Wise's scale. 
-
-It's not lost on us that there will come a time when our engineering maintenance costs start to outweigh what it would cost to pay a vendor. We're keeping an eye on this balance, knowing that the responsibility of being Wise's observability vendor could potentially evolve into a partnership with a company that aligns with our values and mission, supporting how we want to grow our observability team, tools, and culture.
-
-Some of our infrastructure decisions today are preparing us for a future where we partner with Grafana to create a top-notch observability platform. While we focus on best practices and ensuring our team continues to evolve as our observability evolves, we're looking at things like Adaptive Metrics that can reduce our costs. We're also looking at anomaly detection that helps us understand our data better. 
-
-Our mission at Wise is to provide money without borders that is eventually free. Being eventually free means that infrastructure costs play into that mission. When faced with the question of build versus buy, we will ask ourselves how this supports Wise's mission. The direction in which Grafana Cloud is going, and what we've heard today, helps us make that decision a bit easier in the future. 
-
-We believe this is a future that's really possible. That brings me to the end of my talk. If you're curious about what we're doing observability-wise and engineering-wise, you can definitely check out our blog, Engineering at Wise, at medium.com/wise-engineering. If you find anything really interesting, we also have a number of engineering and platform roles that you can check out on Wise.Jobs. Thank you so much for listening to us today.
-
-## Raw YouTube Transcript
-
-Hi, everyone. So yes, today our talk is going to be about how
+Transcript: Hi, everyone. So yes, today our talk is going to be about how
 the LGTM stack changed the observability culture at Wise. So my name is Andy. I, so the, the question was,
 where are you from? So, England, it's not very exciting. So
 things, things that I like to do. So about once a year, I really like to enjoy going to watch
