@@ -68,15 +68,23 @@ file is left untouched. It needs OpenAI credentials, because without them the fi
 A failure on one video (an OpenAI or YouTube error) is logged by video ID and does not stop the batch; that video
 keeps its old file and the IDs are listed at the end (and in the job summary of a workflow run) so you can rerun
 them with `--video-ids=`. A result that is worse than the existing file (the "Summary not available" fallback, no
-chapters, or no cleaned-up text where the file had them) is not written either and counts as a failure. When any
-video failed, `transcripts.py` exits with status 3; the workflow still opens the PR with the videos that were
-regenerated and then fails the job. An OpenAI error that every video would hit (a rejected or revoked key, no
-access, an unknown model, no credit left) stops the batch at once with an error, so it does not spend 250 quota
-units on each remaining video. `--regenerate` refuses `--days`, `--start`, `--end`, `--channel` and
-`--playlist` (it would ignore them), `--video-ids` together with `--limit` or `--offset`, and a `--limit` below 1 or
-a negative `--offset`, and `--video-ids` with no IDs in it. The workflow passes every input it was given, so
-the same combinations fail there too. Always read the regenerated text against its raw transcript before
-merging: the cleanup can reword sentences or invent ones.
+chapters, or no cleaned-up text where the file had them) is not written either and counts as a failure. A
+"Chapters not available" result with an OpenAI key is not a failure: it means fewer than three chapters
+survived, which is a real answer for that video. When any video failed, `transcripts.py` exits with status 3;
+the workflow still opens the PR with the videos that were regenerated and then fails the job.
+
+Some errors would hit every remaining video: OpenAI refusing the key (rejected or revoked, no access, an unknown
+model, no credit left), YouTube rejecting the OAuth credentials, or the quota budget running out. These stop the
+batch before the next video, so it does not spend 250 quota units on each one. The files already regenerated
+are kept, and the job summary lists the videos not reached so you can rerun them with `--video-ids=`. A spent
+quota budget exits with status 3; a rejected OpenAI key or YouTube credentials exit with status 4 and the reason.
+For both, the workflow opens the PR with what was done and then fails the job.
+
+`--regenerate` refuses `--days`, `--start`, `--end`, `--channel` and `--playlist` (it would ignore them),
+`--video-ids` together with `--limit` or `--offset`, a `--limit` below 1 or a negative `--offset`, and
+`--video-ids` with no IDs in it. Without `--regenerate`, `--limit 0` still means no limit. The workflow passes
+every input it was given, so the same combinations fail there too. Always read the regenerated text against its
+raw transcript before merging: the cleanup can reword sentences or invent ones.
 
 ```bash
 # Specific videos

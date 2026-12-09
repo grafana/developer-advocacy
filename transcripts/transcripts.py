@@ -350,14 +350,34 @@ def fetch_video_details(video_ids):
     return videos
 
 
-def regenerate_transcripts(args, selected, videos, failed=None):
+class RegenerationReport:
+    """What a regeneration batch did, beyond the regenerated videos it returns.
+
+    failed: videos that were tried and kept their old file. not_reached: videos the batch stopped before
+    (quota spent, or an error every video would hit). stopped: why the batch stopped early because of such
+    an error, or None."""
+
+    def __init__(self):
+        self.failed = []
+        self.not_reached = []
+        self.stopped = None
+
+
+def regenerate_transcripts(args, selected, videos, report=None):
     """Rebuild the transcripts of `selected` [(video_id, path)] with the current generator and overwrite
     each existing file in place. A video that is no longer public, has no usable captions, or whose
-    description still has a template placeholder leaves its file untouched."""
+    description still has a template placeholder leaves its file untouched.
+
+    The batch never raises for a video: the files already rewritten stay, and `report` (a
+    RegenerationReport the caller may pass) says which videos failed or were not reached and why it stopped."""
     by_id = {get_id(v): v for v in videos}
     regenerated = []
-    # Videos that were tried and kept their old file; the caller may pass a list to receive them.
-    failed = [] if failed is None else failed
+    report = RegenerationReport() if report is None else report
+    failed = report.failed
+
+    def stop_before(index):
+        report.not_reached.extend(v for v, _ in selected[index:])
+
     for i, (video_id, path) in enumerate(selected):
         video = by_id.get(video_id)
         if video is None:
@@ -383,20 +403,29 @@ def regenerate_transcripts(args, selected, videos, failed=None):
             write_markdown(args, video, filename=path, regenerating=True)
             regenerated.append(video)
         except captions_api.QuotaExhausted as e:
+            # Raised before this video's captions were fetched, so nothing more is spent or retried.
             print(f"STOPPING EARLY: {e}")
             print(f"{len(regenerated)} transcripts regenerated; run the rest after the quota resets.")
+            stop_before(i)
             break
-        except captions_api.CaptionsAuthError:
-            raise
+        except captions_api.CaptionsAuthError as e:
+            # Every remaining video would fail the same way; keep what is done and stop.
+            report.stopped = f"YouTube rejected the credentials at video {video_id}: {e}"
+            print(f"STOPPING EARLY: {report.stopped}")
+            stop_before(i)
+            break
         except DegradedRegeneration as e:
             print(f"Skipping video {video_id}: {e}; its transcript is left as it is.")
             failed.append(video_id)
         except Exception as e:
             if is_openai_setup_error(e):
-                # Every remaining video would fail the same way after its captions (250 units) were fetched.
-                raise OpenAISetupError(f"OpenAI refused the request for video {video_id} ({type(e).__name__}); "
-                                       f"check OPENAI_API_KEY, its access and credit, and MODEL. "
-                                       f"{len(regenerated)} transcripts were regenerated before it.") from e
+                # Every remaining video would fail the same way after its captions (250 units) were fetched,
+                # so stop here; the videos already rewritten are kept.
+                report.stopped = (f"OpenAI refused the request for video {video_id} ({type(e).__name__}); "
+                                  f"check OPENAI_API_KEY, its access and credit, and MODEL")
+                print(f"STOPPING EARLY: {report.stopped}")
+                stop_before(i)
+                break
             # One video's OpenAI or YouTube error must not discard the rest of the batch. Only the
             # video ID and the error type are logged, never the title or the response.
             print(f"Failed to regenerate video {video_id} ({type(e).__name__}); its transcript is left as it is.")
@@ -859,14 +888,12 @@ class DegradedRegeneration(Exception):
     """The regenerated text is worse than what the existing file already has."""
 
 
-class OpenAISetupError(Exception):
-    """OpenAI refuses every request (bad or revoked key, no access, unknown model, no credit), so going on
-    would spend YouTube quota on each remaining video for nothing."""
-
-
-# transcripts.py exits with this when a regeneration batch finished but some videos kept their old file, so
-# the workflow can still open the PR with the rest and then fail the job.
+# transcripts.py exits with these after a regeneration batch that wrote what it could, so the workflow can
+# still open the PR with the regenerated videos and then fail the job. 3: some videos failed or were not
+# reached (quota spent). 4: the batch stopped early on an error every video would hit (OpenAI refused the
+# key, access, model or credit, or YouTube rejected the credentials).
 PARTIAL_FAILURE_EXIT = 3
+STOPPED_EARLY_EXIT = 4
 
 
 def is_openai_setup_error(error):
@@ -887,7 +914,10 @@ def degraded_reason(existing, summary, cleaned_up, chapters, transcript, short):
     old_summary = before_raw.split("## Summary", 1)[1] if "## Summary" in before_raw else ""
     if summary == "Summary not available" and old_summary.strip() and "Summary not available" not in old_summary:
         return "the new summary is the 'Summary not available' fallback"
-    if "## Chapters" in before_raw and not short and (not chapters or chapters == "Chapters not available"):
+    # "Chapters not available" is a fallback only without an OpenAI key; with one, create_chapters also returns
+    # it when fewer than three distinct chapters are left, which is a real result and may replace old chapters.
+    no_key_fallback = chapters == "Chapters not available" and not openai_key
+    if "## Chapters" in before_raw and not short and (not chapters or no_key_fallback):
         return "the existing chapters would be lost"
     # Cleaned text is about as long as the raw transcript, while the summary and chapters are short, so a long
     # text after "## Summary" means the file has cleaned text that the new result lacks. A file without the raw
@@ -1080,25 +1110,33 @@ def main_regenerate(args):
     selected = select_regeneration(args, existing_files_by_id(args.path))
     print(f"Regenerating {len(selected)} existing transcripts.")
     videos = fetch_video_details([v for v, _ in selected])
-    failed = []
-    regenerated = regenerate_transcripts(args, selected, videos, failed)
+    report = RegenerationReport()
+    regenerated = regenerate_transcripts(args, selected, videos, report)
     print(f"Done: {len(regenerated)} of {len(selected)} transcripts regenerated.")
-    write_step_summary(len(selected), regenerated, failed)
-    if failed:
+    write_step_summary(len(selected), regenerated, report)
+    if report.stopped:
+        print(f"ERROR: {report.stopped}. Not reached: {', '.join(report.not_reached) or 'none'}.", file=sys.stderr)
+        return STOPPED_EARLY_EXIT
+    if report.failed or report.not_reached:
         return PARTIAL_FAILURE_EXIT
     return 0
 
 
-def write_step_summary(selected_count, regenerated, failed):
-    """In GitHub Actions, list the regeneration result in the job summary (video IDs only)."""
+def write_step_summary(selected_count, regenerated, report):
+    """In GitHub Actions, list the regeneration result in the job summary (video IDs and error types only)."""
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
     if not summary_path:
         return
     with open(summary_path, "a", encoding="utf-8") as summary:
         summary.write(f"### Regeneration\n{len(regenerated)} of {selected_count} transcripts regenerated.\n")
-        if failed:
-            summary.write(f"Not regenerated (old file kept; rerun with `--video-ids=`): "
-                          f"`{','.join(failed)}`\n")
+        if report.stopped:
+            summary.write(f"\nStopped early: {report.stopped}.\n")
+        if report.failed:
+            summary.write(f"\nNot regenerated (old file kept; rerun with `--video-ids=`): "
+                          f"`{','.join(report.failed)}`\n")
+        if report.not_reached:
+            summary.write(f"\nNot reached (old file kept; rerun with `--video-ids=`): "
+                          f"`{','.join(report.not_reached)}`\n")
 
 
 def main(args):
@@ -1190,11 +1228,12 @@ def validate_args(parser, args):
     """Reject option combinations that would silently do something other than what was asked."""
     if (args.video_ids or args.offset) and not args.regenerate:
         parser.error('--video-ids and --offset only work with --regenerate')
-    if args.limit is not None and args.limit < 1:
-        parser.error('--limit must be at least 1')
     if args.offset < 0:
         parser.error('--offset must not be negative')
     if args.regenerate:
+        # Outside --regenerate, --limit 0 still means no limit, as before.
+        if args.limit is not None and args.limit < 1:
+            parser.error('--limit must be at least 1 with --regenerate')
         ignored = [flag for flag, dest in (('--days', 'days'), ('--start', 'start'), ('--end', 'end'),
                                            ('--channel', 'channel'), ('--playlist', 'playlist'))
                    if getattr(args, dest) != parser.get_default(dest)]
@@ -1208,8 +1247,8 @@ def validate_args(parser, args):
 
 
 def run_cli(argv=None):
-    """Parse the command line, run, and return the process exit status: 0, PARTIAL_FAILURE_EXIT when a
-    regeneration batch left some videos with their old file, or an error message (status 1)."""
+    """Parse the command line, run, and return the process exit status: 0, PARTIAL_FAILURE_EXIT or
+    STOPPED_EARLY_EXIT after a regeneration batch, or an error message (status 1)."""
     parser = build_parser()
     args = parser.parse_args(argv)
     validate_args(parser, args)
@@ -1226,8 +1265,6 @@ def run_cli(argv=None):
         return f"ERROR: {e}"
     except captions_api.QuotaExhausted as e:
         # Raised while listing videos, before any transcript was fetched.
-        return f"ERROR: {e}"
-    except OpenAISetupError as e:
         return f"ERROR: {e}"
 
 

@@ -4,9 +4,10 @@
 #
 # Every input that was given is passed to transcripts.py, so its own checks reject combinations it does not
 # support (video_ids with limit or offset, no selection) instead of the step dropping them silently.
-# When a regeneration batch finished but some videos kept their old file (transcripts.py exits 3), the step
-# succeeds and writes partial=true to $GITHUB_OUTPUT, so the workflow still opens the PR with the videos that
-# were regenerated and fails the job afterwards. Any other failure fails the step at once.
+# When a regeneration batch wrote what it could but some videos kept their old file (transcripts.py exits 3,
+# or 4 when it stopped early on an error every video would hit), the step succeeds and writes partial=true to
+# $GITHUB_OUTPUT, so the workflow still opens the PR with the videos that were regenerated and fails the job
+# afterwards. Any other failure fails the step at once.
 set -euo pipefail
 
 PYTHON="${PYTHON:-python}"
@@ -26,7 +27,9 @@ if [ "${REGENERATE:-false}" = "true" ]; then
   fi
   status=0
   "$PYTHON" transcripts.py "${args[@]}" || status=$?
-  if [ "$status" -eq 3 ]; then
+  # 3: some videos failed or were not reached; 4: the batch stopped early on an error every video would hit.
+  # Either way the files already rewritten are kept: open the PR with them, then fail the job.
+  if [ "$status" -eq 3 ] || [ "$status" -eq 4 ]; then
     echo "partial=true" >> "${GITHUB_OUTPUT:-/dev/null}"
   elif [ "$status" -ne 0 ]; then
     exit "$status"

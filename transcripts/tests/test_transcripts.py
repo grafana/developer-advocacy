@@ -173,11 +173,40 @@ class RegenerateTests(DirTestCase):
             with mock.patch.object(t.time, "sleep"), \
                     mock.patch.object(t, "is_short_video", return_value=False), \
                     mock.patch.object(t, "get_transcript", return_value=transcript), \
+                    mock.patch.object(t, "openai_key", ""), \
                     mock.patch.object(t, "openai_cleanup", return_value=[summary, cleaned]), \
                     mock.patch.object(t, "create_chapters", return_value=chapters):
                 done = t.regenerate_transcripts(self.args, selected, [video("aaa")])
             self.assertEqual(done, [], (summary, cleaned, chapters))
             self.assertEqual(self.read("2023-01-01T00:00:00Z-a.md"), good)
+
+    def test_too_few_chapters_with_a_key_is_not_degraded(self):
+        # create_chapters returns "Chapters not available" when fewer than three chapters survive, even with a key.
+        good = ("# T\n\nURL: https://www.youtube.com/watch?v=aaa\n\n## Summary\n\nA real summary.\n\n"
+                "## Chapters\n\n00:00:00 Intro\n\n" + "Cleaned text. " * 40 + "\n\n## Raw YouTube Transcript\n\nraw\n")
+        path = os.path.join(self.dir, "2023-01-01T00:00:00Z-a.md")
+        with open(path, "w") as f:
+            f.write(good)
+        with mock.patch.object(t.time, "sleep"), \
+                mock.patch.object(t, "is_short_video", return_value=False), \
+                mock.patch.object(t, "openai_key", "k"), \
+                mock.patch.object(t, "get_transcript", return_value=("word " * 120, "[00:00:00] " + "word " * 120)), \
+                mock.patch.object(t, "openai_cleanup", return_value=["New summary", "cleaned " * 40]), \
+                mock.patch.object(t, "create_chapters", return_value="Chapters not available"):
+            done = t.regenerate_transcripts(self.args, [("aaa", path)], [video("aaa")])
+        self.assertEqual(len(done), 1)
+        self.assertIn("New summary", self.read("2023-01-01T00:00:00Z-a.md"))
+
+    def test_a_spent_quota_lists_the_videos_not_reached_and_fetches_nothing_more(self):
+        selected = [(i, t.existing_files_by_id(self.dir)[i]) for i in ("aaa", "bbb")]
+        report = t.RegenerationReport()
+        with mock.patch.object(t.time, "sleep"), \
+                mock.patch.object(t, "get_transcript", side_effect=t.captions_api.QuotaExhausted("budget")) as fetch:
+            done = t.regenerate_transcripts(self.args, selected, [video("aaa"), video("bbb")], report)
+        self.assertEqual(done, [])
+        self.assertEqual(fetch.call_count, 1)
+        self.assertEqual(report.not_reached, ["aaa", "bbb"])
+        self.assertIsNone(report.stopped)
 
     def test_main_needs_openai_and_never_touches_files_without_it(self):
         self.args.limit = 1
@@ -229,6 +258,9 @@ class ValidateArgsTests(unittest.TestCase):
     def test_video_ids_cannot_be_combined_with_limit_or_offset(self):
         self.rejected("--regenerate", "--video-ids=abc", "--limit", "5")
         self.rejected("--regenerate", "--video-ids=abc", "--offset", "5")
+
+    def test_limit_zero_still_means_no_limit_outside_regeneration(self):
+        self.check("--days", "14", "--limit", "0")
 
     def test_negative_or_zero_numbers_are_rejected(self):
         self.rejected("--regenerate", "--limit", "-1")
@@ -1140,7 +1172,12 @@ def openai_error(cls, status, body=None):
     return cls("upstream error text", response=response, body=body)
 
 
-class OpenAISetupErrorTests(DirTestCase):
+class BatchStopTests(DirTestCase):
+    """A batch that has to stop (OpenAI or YouTube refused the credentials) keeps what it already wrote."""
+    def read(self, name):
+        with open(os.path.join(self.dir, name)) as f:
+            return f.read()
+
     def setUp(self):
         super().setUp()
         for name, vid in (("2023-01-01T00:00:00Z-a.md", "aaa"), ("2023-02-01T00:00:00Z-b.md", "bbb"),
@@ -1150,14 +1187,13 @@ class OpenAISetupErrorTests(DirTestCase):
         self.selected = list(t.existing_files_by_id(self.dir).items())
 
     def run_batch(self, error):
+        report = t.RegenerationReport()
         with mock.patch.object(t.time, "sleep"), \
                 mock.patch.object(t, "get_transcript", return_value=("new " * 40, "[00:00:00] new")) as fetch, \
                 mock.patch.object(t, "openai_cleanup", side_effect=error), \
                 mock.patch.object(t, "create_chapters", return_value=None):
-            try:
-                return t.regenerate_transcripts(self.args, self.selected, [video(v) for v, _ in self.selected]), fetch
-            except t.OpenAISetupError as e:
-                return e, fetch
+            done = t.regenerate_transcripts(self.args, self.selected, [video(v) for v, _ in self.selected], report)
+        return done, report, fetch
 
     def test_a_rejected_key_stops_the_batch_before_more_captions_are_fetched(self):
         import openai
@@ -1165,17 +1201,22 @@ class OpenAISetupErrorTests(DirTestCase):
                       openai_error(openai.PermissionDeniedError, 403),
                       openai_error(openai.NotFoundError, 404),
                       openai_error(openai.RateLimitError, 429, {"code": "insufficient_quota"})):
-            result, fetch = self.run_batch(error)
-            self.assertIsInstance(result, t.OpenAISetupError, type(error).__name__)
-            self.assertEqual(fetch.call_count, 1, type(error).__name__)
+            done, report, fetch = self.run_batch(error)
+            name = type(error).__name__
+            self.assertEqual(done, [], name)
+            self.assertEqual(fetch.call_count, 1, name)
+            self.assertIn("OpenAI refused the request for video aaa", report.stopped, name)
+            self.assertEqual(report.not_reached, ["aaa", "bbb", "ccc"], name)
             # Only the error type is reported, never the response text.
-            self.assertNotIn("upstream error text", str(result))
+            self.assertNotIn("upstream error text", report.stopped)
 
     def test_a_passing_rate_limit_is_one_video_failure(self):
         import openai
-        result, fetch = self.run_batch(openai_error(openai.RateLimitError, 429, {"code": "rate_limit_exceeded"}))
-        self.assertEqual(result, [])
+        done, report, fetch = self.run_batch(openai_error(openai.RateLimitError, 429, {"code": "rate_limit_exceeded"}))
+        self.assertEqual(done, [])
         self.assertEqual(fetch.call_count, 3)
+        self.assertIsNone(report.stopped)
+        self.assertEqual(report.failed, ["aaa", "bbb", "ccc"])
 
     def main_regenerate(self, cleanup):
         summary = os.path.join(self.dir, "summary.md")
@@ -1200,6 +1241,45 @@ class OpenAISetupErrorTests(DirTestCase):
         self.assertIn("`bbb`", summary)
         self.assertNotIn("one bad response", summary)
 
+    def test_an_openai_refusal_mid_batch_keeps_the_finished_files_and_exits_4(self):
+        import openai
+        def cleanup(v, *a, **k):
+            if v["id"] == "bbb":
+                raise openai_error(openai.AuthenticationError, 401)
+            return ["NEW SUMMARY", None]
+        code, summary = self.main_regenerate(cleanup)
+        self.assertEqual(code, 4)
+        self.assertIn("NEW SUMMARY", self.read("2023-01-01T00:00:00Z-a.md"))
+        self.assertIn("OLD", self.read("2023-02-01T00:00:00Z-b.md"))
+        self.assertIn("OLD", self.read("2023-03-01T00:00:00Z-c.md"))
+        self.assertIn("1 of 3 transcripts regenerated", summary)
+        self.assertIn("Stopped early", summary)
+        self.assertIn("`bbb,ccc`", summary)
+        self.assertNotIn("upstream error text", summary)
+
+    def test_a_youtube_credentials_error_mid_batch_keeps_the_finished_files_and_exits_4(self):
+        calls = []
+        def fetch(video_id, *a, **k):
+            calls.append(video_id)
+            if video_id == "bbb":
+                raise t.captions_api.CaptionsAuthError("invalid_grant")
+            return ("new " * 40, "[00:00:00] new")
+        summary_path = os.path.join(self.dir, "summary.md")
+        with mock.patch.object(t.time, "sleep"), mock.patch.object(t, "openai_key", "k"), \
+                mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": summary_path}), \
+                mock.patch.object(t, "fetch_video_details", side_effect=lambda ids: [video(i) for i in ids]), \
+                mock.patch.object(t, "get_transcript", side_effect=fetch), \
+                mock.patch.object(t, "openai_cleanup", return_value=["NEW SUMMARY", None]), \
+                mock.patch.object(t, "create_chapters", return_value=None):
+            code = t.main(self.args)
+        with open(summary_path) as f:
+            summary = f.read()
+        self.assertEqual(code, 4)
+        self.assertEqual(calls, ["aaa", "bbb"])
+        self.assertIn("NEW SUMMARY", self.read("2023-01-01T00:00:00Z-a.md"))
+        self.assertIn("YouTube rejected the credentials", summary)
+        self.assertIn("`bbb,ccc`", summary)
+
     def test_a_clean_batch_exits_0(self):
         code, summary = self.main_regenerate(lambda *a, **k: ["NEW SUMMARY", None])
         self.assertEqual(code, 0)
@@ -1214,7 +1294,7 @@ class OpenAISetupErrorTests(DirTestCase):
         def rejected(v, *a, **k):
             raise openai_error(openai.AuthenticationError, 401)
         argv = ["--regenerate", "--limit", "1", "--path", self.dir]
-        for cleanup, expected in ((partial, 3), (rejected, "ERROR: OpenAI refused")):
+        for cleanup, expected in ((partial, 3), (rejected, 4)):
             with mock.patch.object(t.time, "sleep"), mock.patch.object(t, "openai_key", "k"), \
                     mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}), \
                     mock.patch.object(t, "fetch_video_details", side_effect=lambda ids: [video(i) for i in ids]), \
@@ -1222,10 +1302,7 @@ class OpenAISetupErrorTests(DirTestCase):
                     mock.patch.object(t, "openai_cleanup", side_effect=cleanup), \
                     mock.patch.object(t, "create_chapters", return_value=None):
                 status = t.run_cli(argv)
-            if isinstance(expected, int):
-                self.assertEqual(status, expected)
-            else:
-                self.assertTrue(status.startswith(expected), status)
+            self.assertEqual(status, expected)
 
 
 class WorkflowFetchStepTests(unittest.TestCase):
@@ -1257,6 +1334,10 @@ class WorkflowFetchStepTests(unittest.TestCase):
 
     def test_partial_failure_lets_the_pr_open_and_flags_the_job(self):
         status, _, output = self.run_step(exit_status=3, REGENERATE="true", LIMIT="2")
+        self.assertEqual((status, output), (0, ["partial=true"]))
+
+    def test_a_batch_stopped_early_also_lets_the_pr_open_and_flags_the_job(self):
+        status, _, output = self.run_step(exit_status=4, REGENERATE="true", LIMIT="2")
         self.assertEqual((status, output), (0, ["partial=true"]))
 
     def test_other_failures_fail_the_step(self):

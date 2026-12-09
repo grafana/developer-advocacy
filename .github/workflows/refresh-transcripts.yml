@@ -146,10 +146,11 @@ jobs:
             Please skim the new transcripts and the summaries, then merge. See `transcripts/README.md`
             ("How this runs") for owners and what to do if a run fails.
 
-      # A regeneration batch where some videos kept their old file: the PR above has the rest, and the job
-      # fails so the run is not green. The video IDs are in the job summary.
+      # A regeneration batch where some videos kept their old file (they failed, or the batch stopped early on
+      # the quota or a rejected key): the PR above has the rest, and the job fails so the run is not green. The
+      # video IDs, and why the batch stopped, are in the job summary.
       - name: Fail when some videos were not regenerated
         if: steps.fetch.outputs.partial == 'true'
         run: |
-          echo "::error::Some videos were not regenerated and kept their old file; see the job summary for their IDs."
+          echo "::error::Some videos were not regenerated and kept their old file; see the job summary for their IDs and why."
           exit 1
