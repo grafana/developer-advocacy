@@ -1053,7 +1053,7 @@ def write_markdown(args, video, filename=None, regenerating=False):
     # partial file left by a crash would block the video for good.
     temp_name = f"{filename}.tmp"
     try:
-        with open(temp_name, "w") as file:
+        with open(temp_name, "w", encoding="utf-8") as file:
             file.write(f"# {title}\n\n")
             file.write(f"Published on {published}\n\n")
             file.write(f"## Description\n\n{description}\n\n")

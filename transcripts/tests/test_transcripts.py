@@ -1238,6 +1238,22 @@ class RegenerateInPlaceWriteTests(DirTestCase):
         replace.assert_called_once_with(f"{path}.tmp", path)
         self.assertEqual([n for n in os.listdir(self.dir) if n.endswith(".md")], ["2023-01-01T00:00:00Z-a.md"])
 
+    def test_the_file_is_written_as_utf8_whatever_the_locale(self):
+        v = video("aaa", title="Café con Grafana: sintéticos")
+        v["transcript"] = "hola " * 40
+        args = argparse.Namespace(path=self.dir)
+        real_open = open
+        def latin1_default(file, mode="r", *a, **k):
+            k.setdefault("encoding", "latin-1") if "b" not in mode else None
+            return real_open(file, mode, *a, **k)
+        with mock.patch.object(t, "openai_cleanup", return_value=["Resumen \u2014 sintéticos", None]), \
+                mock.patch.object(t, "create_chapters", return_value=None), \
+                mock.patch("builtins.open", side_effect=latin1_default):
+            t.write_markdown(args, v)
+        [name] = os.listdir(self.dir)
+        with open(os.path.join(self.dir, name), encoding="utf-8") as f:
+            self.assertIn("Resumen \u2014 sintéticos", f.read())
+
 
 if __name__ == "__main__":
     unittest.main()
