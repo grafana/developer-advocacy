@@ -1087,10 +1087,10 @@ class CleanupRuleReviewTests(DirTestCase):
         self.assertEqual(t.remove_invented_structure("Note: this stays.", "note this stays"), "Note: this stays.")
 
     def test_a_credit_keeps_its_text_when_only_the_link_is_removed(self):
-        # Review nit 3: "Jane Doe (https://linkedin.com/in/jane)" lost the whole line.
-        out = t.strip_personal_links("Thanks to Jane Doe (https://www.linkedin.com/in/jane)\nJane Doe (https://linkedin.com/in/jane)\n"
-                                     "LinkedIn: https://www.linkedin.com/in/jane\n📱 X: https://x.com/jane\n"
-                                     "Follow Ed on X: https://x.com/ed")
+        # Review nit 3: "Jane Doe (https://linkedin.com/in/jane-example)" lost the whole line.
+        out = t.strip_personal_links("Thanks to Jane Doe (https://www.linkedin.com/in/jane-example)\nJane Doe (https://linkedin.com/in/jane-example)\n"
+                                     "LinkedIn: https://www.linkedin.com/in/jane-example\n📱 X: https://x.com/jane_example\n"
+                                     "Follow Ed on X: https://x.com/example_ed")
         self.assertEqual(out, "Thanks to Jane Doe\nJane Doe")
 
     def test_channel_and_blog_links_with_an_at_are_kept(self):
