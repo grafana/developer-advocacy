@@ -10,7 +10,7 @@ The `transcripts.py` script performs the following operations:
 2. **Downloads Transcripts**: Gets raw transcripts from YouTube's automatic captions
 3. **AI Processing**: Uses OpenAI to:
    - Generate concise summaries of each video
-   - Clean up and improve transcript readability (if the cleaned text is still much shorter than the original after a retry, only the raw transcript is written)
+   - Clean up and improve transcript readability (if the cleaned text is still much shorter than the original after a retry, only the raw transcript is written). Captions do not say who is speaking, so speaker labels that the cleanup adds in the common forms (such as `**Marty:**`) are removed unless the captions themselves have that label, and headings it adds are removed (kept as plain text when their words were spoken)
    - Create YouTube-style chapters with timestamps (human-written timestamps in the description are reused; no generic or repeated chapter titles; the list always starts at 00:00:00 (with a neutral "Intro" when the first part has no chapter of its own) and has at least three chapters, otherwise there are none; none for very short videos)
 4. **Rate Limiting**: Includes built-in delays to respect API limits:
    - 5-15 second random delays between pagination requests
@@ -208,3 +208,8 @@ ellipsis (…) and a warning logged once per video. The model is not given the p
 call it the event date. The summary prompt (not the cleanup or chapter prompts) tells the model to take the event
 type from the title and description only; this is not enforced, and the output is not checked.
 Repeated lines in a description (such as a doubled "Thanks for watching!") are written once.
+Personal contact links are not copied from the description: a "Contact <name>:" (or "Contacto <name>:") block
+loses every link that is not Grafana's own (the heading goes too when nothing is left), and elsewhere a link to a
+person's LinkedIn (`/in/`), X/Twitter, Mastodon, Bluesky, Instagram, TikTok, Threads, Facebook or GitHub profile is
+removed. Grafana's own accounts, grafana.com links, well-known open source project accounts (such as
+`github.com/open-telemetry` or `x.com/prometheusio`), repositories and other content links are kept.
