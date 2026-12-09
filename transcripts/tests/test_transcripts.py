@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -480,17 +481,216 @@ class ChapterTests(unittest.TestCase):
 
         def fake_chat(client, system, text, temperature):
             first = text.strip().split("]")[0].lstrip("[")
-            return f"{first} Discussion" if first == "00:00:00" else f"{first} Setting up Alloy"
+            return f"{first} Discussion" if first == "00:00:00" else f"{first} Setting up Alloy at {first}"
         with mock.patch.object(t, "openai_key", "k"), mock.patch.object(t.openai, "OpenAI"), \
                 mock.patch.object(t, "chat", side_effect=fake_chat):
             out = t.create_chapters(video(), stamped, "vid")
         self.assertNotIn("Discussion", out)
         self.assertNotIn("00:00:00 Setting up Alloy", out)
+        # YouTube needs the list to start at 00:00:00; the dropped first part gets a neutral Intro.
+        self.assertTrue(out.startswith("00:00:00 Intro\n00:"))
 
     def test_generic_title_detection(self):
         self.assertTrue(t.is_generic_title("Discussion"))
         self.assertTrue(t.is_generic_title("Q&A"))
         self.assertFalse(t.is_generic_title("Discussion of Tempo sampling"))
+
+
+class RepeatedChapterTitleTests(unittest.TestCase):
+    STAMPED = "\n".join(f"[00:{m:02d}:00] words" for m in range(0, 30, 3))
+
+    def run_chapters(self, fake_chat):
+        with mock.patch.object(t, "openai_key", "k"), mock.patch.object(t.openai, "OpenAI"), \
+                mock.patch.object(t, "chat", side_effect=fake_chat):
+            return t.create_chapters(video(), self.STAMPED, "vid")
+
+    def titles(self, out):
+        return [line.split(" ", 1)[1] for line in out.splitlines()]
+
+    def test_the_retry_names_the_rejected_title_and_the_model_answers_differently_only_when_told(self):
+        prompts = []
+
+        def fake_chat(client, system, text, temperature):
+            prompts.append(system)
+            first = text.strip().split("]")[0].lstrip("[")
+            if first == "00:00:00":
+                return f"{first} Introduction to Grafana Notebooks"
+            if "You answered 'Introduction to Grafana Notebooks'" in system:
+                return f"{first} Notebook cells in practice at {first}"
+            return f"{first} Introduction to Grafana Notebooks"  # without being told, it repeats chapter one
+        titles = self.titles(self.run_chapters(fake_chat))
+        self.assertEqual(len(titles), len({title.lower() for title in titles}))
+        self.assertEqual(titles[0], "Introduction to Grafana Notebooks")
+        self.assertIn("Notebook cells in practice at 00:09:00", titles)
+        retry = [p for p in prompts if "You answered" in p]
+        self.assertTrue(retry)
+        self.assertTrue(all("which is generic or repeats an earlier chapter" in p
+                            and "do not repeat any): Introduction to Grafana Notebooks" in p for p in retry))
+        self.assertFalse(any("You answered" in p for p in prompts[:2]))
+
+    def test_repeats_are_dropped_and_too_few_chapters_left_means_no_chapters(self):
+        """Every window repeats one title, so only one chapter survives. YouTube ignores a list of fewer than
+        three chapters, so the generator reports no chapters instead of writing one."""
+        def fake_chat(client, system, text, temperature):
+            first = text.strip().split("]")[0].lstrip("[")
+            return f"{first} Introduction to Grafana Notebooks"
+        self.assertEqual(self.run_chapters(fake_chat), "Chapters not available")
+
+    def test_two_chapters_left_after_dropping_repeats_is_still_no_chapters(self):
+        def fake_chat(client, system, text, temperature):
+            first = text.strip().split("]")[0].lstrip("[")
+            return f"{first} " + ("Alerting rules" if first >= "00:15:00" else "Introduction to Notebooks")
+        self.assertEqual(self.run_chapters(fake_chat), "Chapters not available")
+
+    def test_titles_differing_only_in_case_or_punctuation_count_as_repeats(self):
+        self.assertEqual(t.chapter_key("Intro to Notebooks!"), t.chapter_key("intro to  notebooks"))
+
+    def test_different_non_latin_titles_are_all_kept(self):
+        names = {"00:00:00": "Введение", "00:09:00": "Обзор алертов", "00:15:00": "入门指南", "00:21:00": "告警规则"}
+
+        def fake_chat(client, system, text, temperature):
+            first = text.strip().split("]")[0].lstrip("[")
+            return f"{first} {names[first]}"
+        titles = self.titles(self.run_chapters(fake_chat))
+        self.assertEqual(titles, list(names.values()))
+        self.assertNotEqual(t.chapter_key("Grafana 入门"), t.chapter_key("Grafana 告警"))
+        self.assertEqual(t.chapter_key("Año"), t.chapter_key("año!"))
+
+    def test_titles_that_differ_only_in_a_symbol_are_not_repeats(self):
+        self.assertEqual(len({t.chapter_key(title) for title in ("C++", "C#", "C")}), 3)
+        names = {"00:00:00": "Writing C", "00:09:00": "Writing C++", "00:15:00": "Writing C#"}
+
+        def fake_chat(client, system, text, temperature):
+            first = text.strip().split("]")[0].lstrip("[")
+            return f"{first} {names.get(first, 'Writing C')}"
+        self.assertEqual(self.titles(self.run_chapters(fake_chat))[:3], list(names.values()))
+
+    def test_when_the_first_windows_chapter_is_dropped_the_list_starts_with_a_neutral_intro(self):
+        """A later chapter must not be moved to 00:00:00: a reader who clicks it would land in unrelated
+        opening talk. The surviving chapters keep their own start times."""
+        def fake_chat(client, system, text, temperature):
+            first = text.strip().split("]")[0].lstrip("[")
+            if first == "00:00:00":
+                return f"{first} Discussion"  # generic, so the first window gets no chapter
+            return f"{first} Alerting rules at {first}"
+        lines = self.run_chapters(fake_chat).splitlines()
+        self.assertEqual(lines[0], "00:00:00 Intro")
+        self.assertEqual(len(lines), 4)
+        for line in lines[1:]:
+            stamp, title = line.split(" ", 1)
+            self.assertNotEqual(stamp, "00:00:00")
+            self.assertEqual(title, f"Alerting rules at {stamp}")
+
+    def test_a_later_window_that_answers_00_00_00_keeps_its_chapter_at_its_own_start(self):
+        """valid_chapters allows 00:00:00 for every window; a chapter at that time from a later window would
+        be removed behind the Intro, so it is placed at the start of its own window instead."""
+        starts = [marker for marker, _ in t.split_windows(self.STAMPED, 4)]
+
+        def fake_chat(client, system, text, temperature):
+            first = text.strip().split("]")[0].lstrip("[")
+            if first == starts[0]:
+                return f"{first} Discussion"
+            if first == starts[1]:
+                return "00:00:00 Alerting rules"
+            return f"{first} Notebook topic at {first}"
+        lines = self.run_chapters(fake_chat).splitlines()
+        self.assertEqual(lines[0], "00:00:00 Intro")
+        self.assertEqual(lines[1], f"{starts[1]} Alerting rules")
+        self.assertEqual(len(lines), 4)
+
+    def test_the_first_windows_chapter_is_moved_to_the_start_of_the_video(self):
+        def fake_chat(client, system, text, temperature):
+            first = text.strip().split("]")[0].lstrip("[")
+            if first == "00:00:00":
+                return "00:03:00 Opening topic"
+            return f"{first} Notebook topic at {first}"
+        lines = self.run_chapters(fake_chat).splitlines()
+        self.assertEqual(lines[0], "00:00:00 Opening topic")
+        self.assertNotIn("Intro", "\n".join(lines))
+
+    def test_the_intro_counts_towards_the_minimum_of_three_chapters(self):
+        starts = [marker for marker, _ in t.split_windows(self.STAMPED, 4)]
+
+        def fake_chat(client, system, text, temperature):
+            first = text.strip().split("]")[0].lstrip("[")
+            if first in (starts[0], starts[3]):
+                return f"{first} Discussion"
+            return f"{first} Notebook topic at {first}"
+        lines = self.run_chapters(fake_chat).splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertEqual(lines[0], "00:00:00 Intro")
+
+    def test_an_intro_and_only_one_other_chapter_is_still_no_chapters(self):
+        def fake_chat(client, system, text, temperature):
+            first = text.strip().split("]")[0].lstrip("[")
+            if first < "00:20:00":
+                return f"{first} Discussion"
+            return f"{first} Alerting rules at {first}"
+        self.assertEqual(self.run_chapters(fake_chat), "Chapters not available")
+
+    def test_one_dropped_window_does_not_discard_every_chapter_of_a_short_video(self):
+        stamped = "\n".join(f"[00:{m:02d}:00] words" for m in range(0, 12))
+
+        def fake_chat(client, system, text, temperature):
+            first = text.strip().split("]")[0].lstrip("[")
+            return f"{first} Discussion" if "[00:05:00]" in text else f"{first} Notebook topic at {first}"
+        with mock.patch.object(t, "openai_key", "k"), mock.patch.object(t.openai, "OpenAI"), \
+                mock.patch.object(t, "chat", side_effect=fake_chat):
+            out = t.create_chapters(video(), stamped, "vid")
+        self.assertEqual(len(out.splitlines()), 3)
+        self.assertTrue(out.startswith("00:00:00 "))
+
+    def test_numbers_with_a_decimal_point_are_different_titles(self):
+        self.assertNotEqual(t.chapter_key("What is new in Tempo 2.0"), t.chapter_key("What is new in Tempo 20"))
+        self.assertEqual(t.chapter_key("Tempo 2.0."), t.chapter_key("tempo 2.0"))
+        self.assertEqual(t.chapter_key("Wrap up."), t.chapter_key("wrap up"))
+
+
+class EventTypeTests(unittest.TestCase):
+    """The summary must take the event type from the title and description, not assume a community call.
+    Nothing here proves what a live model writes; it checks what the model is given and how a reply is handled."""
+
+    def calls(self, **video_kwargs):
+        seen = []
+
+        def fake_chat(client, system, user, temperature):
+            seen.append((system, user))
+            return "A customer talk about Grafana. " * 20
+        v = video(**video_kwargs)
+        stamped = "\n".join(f"[00:{m:02d}:00] words" for m in range(0, 30, 3))
+        with mock.patch.object(t, "openai_key", "k"), mock.patch.object(t.openai, "OpenAI"), \
+                mock.patch.object(t, "chat", side_effect=fake_chat), mock.patch("builtins.print"):
+            result = t.openai_cleanup(v, "words " * 50, "vid")
+            t.create_chapters(v, stamped, "vid")
+        return seen, result
+
+    def test_no_prompt_assumes_a_community_call(self):
+        seen, _ = self.calls(title="How Bayer runs Grafana: a customer presentation",
+                             description="Bayer talks about their setup.")
+        for system, _ in seen:
+            self.assertNotIn("community call", system.replace(t.EVENT_TYPE_RULES, ""))
+
+    def test_summary_prompt_takes_event_type_from_title_and_description_and_gives_both(self):
+        seen, _ = self.calls(title="Fireside chat with thredd", description="A chat about payments.")
+        summary = seen[0][0]
+        self.assertIn("title and description only", summary)
+        self.assertIn("Video title: Fireside chat with thredd", summary)
+        self.assertIn("Description: A chat about payments.", summary)
+
+    def test_the_publish_date_is_not_given_to_the_model_so_it_cannot_be_called_the_event_date(self):
+        v = video(title="Fireside chat with thredd", description="A chat about payments.")
+        self.assertIn("2026-11-03", t.get_publish(v))
+        self.assertNotIn("Published", t.video_context(v))
+        seen, _ = self.calls(title="Fireside chat with thredd", description="A chat about payments.")
+        self.assertTrue(seen)
+        for system, user in seen:
+            self.assertNotIn("2026-11-03", system + user)
+            self.assertNotIn("Published:", system)
+
+    def test_the_model_reply_is_returned_as_written_by_the_model(self):
+        _, (summary, cleaned) = self.calls(title="Fireside chat with thredd", description="A chat.")
+        self.assertTrue(summary.startswith("A customer talk about Grafana."))
+        self.assertTrue(cleaned.startswith("A customer talk about Grafana."))
 
 
 class TitleCleanTests(DirTestCase):
@@ -545,12 +745,111 @@ class TruncatedTitleTests(unittest.TestCase):
         v = video(title=raw, description=f"\n{self.FULL} and more words to fill up and beyond\nMore")
         self.assertEqual(t.video_title(v), f"{self.FULL} and more words to fill up and beyond")
 
-    def test_truncated_title_without_matching_description_warns(self):
+    def setUp(self):
+        t._warned_truncated_titles.clear()
+
+    def test_truncated_title_without_matching_description_is_marked_and_warns(self):
         self.assertEqual(len(self.CUT), 100)
         v = video(title=self.CUT, description="[INSERT DESCRIPTION]")
         with mock.patch("builtins.print") as printed:
-            self.assertEqual(t.video_title(v), t.clean_title(self.CUT))
-        self.assertTrue(any("probably truncated" in str(c) for c in printed.call_args_list))
+            self.assertEqual(t.video_title(v), t.clean_title(self.CUT) + "\u2026")
+        self.assertTrue(any("may be truncated" in str(c) for c in printed.call_args_list))
+
+    def test_truncated_title_warns_once_per_video_however_often_it_is_read(self):
+        v = video(title=self.CUT, description="[INSERT DESCRIPTION]")
+        with mock.patch("builtins.print") as printed:
+            titles = {t.video_title(v) for _ in range(5)}
+            t.video_title(video(video_id="other_id_11", title=self.CUT, description=""))
+        self.assertEqual(len(titles), 1)
+        self.assertEqual(len([c for c in printed.call_args_list if "may be truncated" in str(c)]), 2)
+
+    def test_marked_title_reaches_the_heading_and_the_marker_is_not_doubled(self):
+        v = video(title=self.CUT, description="[INSERT DESCRIPTION]")
+        v["transcript"], v["timestamped"] = "x " * 100, "[00:00:00] x\n[00:05:00] y"
+        with mock.patch.object(t, "openai_key", ""), mock.patch("builtins.print"):
+            args = argparse.Namespace(path=tempfile.mkdtemp())
+            self.addCleanup(lambda: shutil.rmtree(args.path))
+            t.write_markdown(args, v)
+            with open(t.file_for_video(args, v)) as f:
+                heading = f.readline().rstrip("\n")
+        self.assertTrue(heading.endswith("Operatio\u2026"))
+        self.assertFalse(heading.endswith("\u2026\u2026"))
+
+    def test_a_title_that_already_ends_in_the_mark_is_not_given_a_second_one(self):
+        raw = "z" * 99 + "\u2026"
+        self.assertEqual(len(raw), 100)
+        with mock.patch("builtins.print"):
+            self.assertEqual(t.video_title(video(title=raw, description="")), raw)
+
+    def test_a_title_cut_before_a_dot_inside_a_name_or_number_is_marked(self):
+        """The dot of "Node.js", "12.1" or "grafana.com" is not the end of a sentence."""
+        for start, rest in (("Node", ".js and OpenTelemetry"), ("12", ".1 and how to upgrade"),
+                            ("grafana", ".com/signup and start free")):
+            t._warned_truncated_titles.clear()
+            cut = "Getting started with " + "x" * (100 - len("Getting started with ") - len(start) - 1) + " " + start
+            self.assertEqual(len(cut), 100)
+            v = video(title=cut, description=f"Intro line\n{cut}{rest}\nMore")
+            with mock.patch("builtins.print") as printed:
+                self.assertEqual(t.video_title(v), cut + "\u2026")
+                t.video_title(v)
+            self.assertEqual(len([c for c in printed.call_args_list if "may be truncated" in str(c)]), 1)
+
+    def test_a_title_of_exactly_100_characters_that_clearly_ends_is_not_marked_as_cut(self):
+        sentence = "Why every team should look at their alerts before the pager goes off at night, a talk."
+        raw = sentence + " " + "x" * (100 - len(sentence) - 1)
+        self.assertEqual(len(raw), 100)
+        done = raw[:-1] + "."
+        with mock.patch("builtins.print") as printed:
+            self.assertEqual(t.video_title(video(title=done, description="[INSERT DESCRIPTION]")), done)
+            # The description repeats the whole title, so it is not cut either.
+            self.assertEqual(t.video_title(video(title=raw, description=f"Line one\n{raw}\nMore")), raw)
+        printed.assert_not_called()
+
+    def test_a_100_character_title_that_the_description_continues_in_the_middle_of_a_word_is_still_marked(self):
+        raw = "y" * 99 + "z"
+        v = video(title=raw, description="Intro\n" + raw + "zzz later\n")
+        with mock.patch("builtins.print"):
+            self.assertEqual(t.video_title(v), raw + "\u2026")
+
+    def test_a_title_cut_at_a_space_is_marked_when_the_description_continues_it_on_a_later_line(self):
+        cut = "How to monitor your " + "x" * 71 + " and your"
+        self.assertEqual(len(cut), 100)
+        v = video(title=cut, description=f"Intro line\n{cut} Kubernetes clusters\nMore")
+        with mock.patch("builtins.print") as printed:
+            self.assertEqual(t.video_title(v), cut + "\u2026")
+        self.assertTrue(any("may be truncated" in str(c) for c in printed.call_args_list))
+        # The same text followed by sentence-ending punctuation or the end of the line is complete.
+        for ending in ("", ".", "  "):
+            t._warned_truncated_titles.clear()
+            v = video(title=cut, description=f"Intro line\n{cut}{ending}\nMore")
+            with mock.patch("builtins.print") as printed:
+                self.assertEqual(t.video_title(v), cut)
+            printed.assert_not_called()
+
+    def test_the_limit_counts_a_title_after_html_entities_are_unescaped(self):
+        """The API returns "&amp;" for "&", which is 5 characters in the stored text but 1 in the title."""
+        unescaped = "Q" * 95 + " & ab"
+        self.assertEqual(len(unescaped), 100)
+        raw = unescaped.replace("&", "&amp;")
+        self.assertGreater(len(raw), 100)
+        with mock.patch("builtins.print"):
+            self.assertTrue(t.video_title(video(title=raw, description="")).endswith("\u2026"))
+        short = ("Q" * 40 + " &amp; ab")
+        self.assertLess(len(short), 100)
+        with mock.patch("builtins.print") as printed:
+            self.assertFalse(t.video_title(video(title=short, description="")).endswith("\u2026"))
+        printed.assert_not_called()
+
+    def test_a_description_with_windows_line_endings_still_confirms_a_finished_title(self):
+        title = "How to monitor your " + "x" * 71 + " and your"
+        self.assertEqual(len(title), 100)
+        v = video(title=title, description=f"Intro line\r\n{title}\r\nMore\r\n")
+        with mock.patch("builtins.print") as printed:
+            self.assertEqual(t.video_title(v), title)
+        printed.assert_not_called()
+
+    def test_titles_longer_than_the_limit_are_left_alone(self):
+        self.assertEqual(t.video_title(video(title="w" * 120, description="")), "w" * 120)
 
     def test_short_titles_are_untouched_and_silent(self):
         with mock.patch("builtins.print") as printed:
