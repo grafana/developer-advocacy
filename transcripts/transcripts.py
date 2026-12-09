@@ -597,7 +597,8 @@ Glossary of correct spellings (fix only obvious mishearings of these, for exampl
 OpenTelemetry (OTel), OpAmp, Grafana, Grafana Alloy, Grafana Agent, Grafana Cloud, Grafana Labs,
 Loki, Tempo, Mimir, Pyroscope, Beyla, OnCall, k6, Faro, Fleet Management, Prometheus, PromQL,
 LogQL, TraceQL, Grafana Assistant, Grafana Mimir, Kubernetes, eBPF, GrafanaCON, ObservabilityCON,
-Drilldown, Explore Logs, Alertmanager, Grafana Incident, Grafana Machine Learning, LGTM stack.
+Drilldown, Explore Logs, Alertmanager, Grafana Incident, Grafana Machine Learning, LGTM stack,
+vParquet (vParquet2, vParquet3, vParquet4), MinIO, Memcached, Redis.
 """
 
 CONTEXT_RULES = """
@@ -682,9 +683,11 @@ def chat(client, system, user, temperature):
 # Speaker labels the cleanup may write at the start of a line: "**Marty:**", "**Marty**:", "- **Zack:**", or a
 # plain "Marty: \"...\"" before a quote, "Speaker 1:", "Host:".
 BOLD_LABEL = re.compile(r'^(\s*(?:[-*>]\s+)?)(?:\*\*|__)([^*_:\n]{1,40}?)(?::\s*(?:\*\*|__)|(?:\*\*|__)\s*:)\s*(.*)$')
+# Role words match in any case; a name must be capitalised ("Marty", "Ed Welch"), so a sentence such as
+# 'He said: "..."' is not taken for a label.
 PLAIN_LABEL = re.compile(
-    r'^(\s*(?:[-*>]\s+)?)((?:speaker|host|guest|moderator|interviewer|audience(?: member)?)(?:\s*\d+)?'
-    r'|[A-Z][\w.\'-]*(?:\s+[A-Z][\w.\'-]*){0,2}(?=:\s*["\u201c]))\s*:\s*(.*)$', re.IGNORECASE)
+    r'^(\s*(?:[-*>]\s+)?)((?i:speaker|host|guest|moderator|interviewer|audience(?: member)?)(?:\s*\d+)?'
+    r'|[A-Z][\w.\'-]*(?:\s+[A-Z][\w.\'-]*){0,2}(?=:\s*["\u201c]))\s*:\s*(.*)$')
 MARKDOWN_HEADING = re.compile(r"^\s*#{1,6}\s+(.*?)\s*#*\s*$")
 QUOTED = re.compile(r'^["\u201c](.*)["\u201d]$')
 
@@ -700,13 +703,25 @@ def label_in_source(label, source):
         re.search(rf">>\s*{name}\b", source, re.IGNORECASE) is not None
 
 
+def lower_first_word(text):
+    """`text` with its first letter lowercased, unless the first word is "I" (I'm, I'll...) or has
+    another capital (TraceQL, OTel), so it can follow a name and a comma."""
+    first = text.split(" ", 1)[0]
+    if not first or first == "I" or first.startswith("I'") or first.startswith("I\u2019") or \
+            any(ch.isupper() for ch in first[1:]):
+        return text
+    return text[0].lower() + text[1:]
+
+
 def remove_invented_structure(cleaned, source):
     """Remove the speaker labels and headings the cleanup added that are not in `source`.
 
     YouTube captions do not say who is speaking, so a label such as "**Zack:**" is a guess that can
     turn the host addressing Zack into a quote from him. A label is kept only when the source has it.
-    The text after a removed label is kept, without the quotation marks the label came with. A heading
-    is kept as plain text when its words are in the source, and dropped when the cleanup made it up."""
+    The text after a removed label is kept, without the quotation marks the label came with. When the
+    source has the label's words spoken right before that text ("Zack do you want to add a link"), they
+    were said there, so they stay as plain words: "Zack, do you want to add a link". A heading is kept
+    as plain text when its words are in the source, and dropped when the cleanup made it up."""
     source_words = f" {normalized_words(source)} "
     lines = []
     for line in cleaned.splitlines():
@@ -722,6 +737,10 @@ def remove_invented_structure(cleaned, source):
             quoted = QUOTED.match(rest)
             if quoted:
                 rest = quoted.group(1).strip()
+            label = match.group(2).strip()
+            spoken = normalized_words(f"{label} {' '.join(rest.split()[:3])}")
+            if rest and f" {spoken} " in source_words:
+                rest = f"{label}, {lower_first_word(rest)}"
             line = f"{prefix}{rest}"
             if not rest:
                 continue

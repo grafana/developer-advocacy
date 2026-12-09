@@ -1135,13 +1135,24 @@ class InventedSpeakerLabelTests(unittest.TestCase):
         self.assertNotRegex(out, r"(?m)^#")
         # The words stay, unattributed and unquoted; a heading made up by the cleanup is dropped, while
         # one whose words were spoken stays as plain text.
-        self.assertIn("\n\nDo you want to add a link to the agenda doc for that?\n\n", out)
+        # The captions say "Zack do you want to add a link": the host addressing Zack, so the name stays
+        # where it was said instead of becoming a label.
+        self.assertIn("\n\nZack, do you want to add a link to the agenda doc for that?\n\n", out)
         self.assertIn("\n\nOh yeah, absolutely! There's a dedicated UI already in progress.\n\n", out)
         self.assertIn("- It just covers the data source", out)
         self.assertNotIn("Experimental TraceQL Metrics", out)
         self.assertIn("\n\nCool thanks man\n\n", out)
         self.assertIn("make **Marty** talk", out)
         self.assertIn("Note: this is a sentence with a colon.", out)
+
+    def test_a_sentence_with_a_colon_before_a_quote_is_not_a_label(self):
+        text = 'He said: "we ship on Friday."\n\nthen: "lowercase is not a name"'
+        self.assertEqual(t.remove_invented_structure(text, "he said we ship on friday then"), text)
+
+    def test_a_spoken_name_keeps_i_and_product_names_capitalised(self):
+        source = "Marty I think so Zack TraceQL is fast"
+        out = t.remove_invented_structure("**Marty:** I think so.\n\n**Zack:** TraceQL is fast.", source)
+        self.assertEqual(out, "Marty, I think so.\n\nZack, TraceQL is fast.")
 
     def test_labels_that_the_captions_have_are_kept(self):
         raw = "MARTY: so we demoed these >> ZACK: do you want to add a link"
