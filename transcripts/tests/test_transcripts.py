@@ -50,6 +50,10 @@ class IndexFirstSentenceTests(unittest.TestCase):
                      "It ships from the U.S. to everyone."):
             self.assertEqual(rsi.one_line(text + " More text follows."), text)
 
+    def test_etc_and_no_still_end_the_sentence(self):
+        for text in ("We covered logs, metrics, etc.", "The answer is no."):
+            self.assertEqual(rsi.first_sentence(text + " The call then moved on."), text)
+
 
 class DirTestCase(unittest.TestCase):
     def setUp(self):

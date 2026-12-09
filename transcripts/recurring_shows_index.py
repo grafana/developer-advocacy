@@ -84,7 +84,7 @@ def read_transcript(path):
     }
 
 
-ABBREVIATIONS = {"ep", "feat", "ft", "vs", "dr", "mr", "mrs", "ms", "prof", "no", "inc", "co", "ltd", "etc", "approx", "st"}
+ABBREVIATIONS = {"ep", "feat", "ft", "vs", "dr", "mr", "mrs", "ms", "prof", "inc", "ltd", "approx"}
 
 
 DOTTED_ABBREVIATION = re.compile(r"(?:^|[^\w.])(?:[A-Za-z]\.)+[A-Za-z]$")
