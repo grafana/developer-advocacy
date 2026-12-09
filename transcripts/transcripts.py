@@ -328,6 +328,8 @@ def select_regeneration(args, files):
     runs, so successive batches need `--offset` to continue where the last one stopped."""
     if args.video_ids:
         wanted = [v.strip() for v in args.video_ids.split(",") if v.strip()]
+        if not wanted:
+            raise SystemExit("ERROR: --video-ids has no video IDs in it.")
         missing = [v for v in wanted if v not in files]
         if missing:
             raise SystemExit(f"ERROR: no existing transcript for: {', '.join(missing)}. "
@@ -349,13 +351,14 @@ def fetch_video_details(video_ids):
     return videos
 
 
-def regenerate_transcripts(args, selected, videos):
+def regenerate_transcripts(args, selected, videos, failed=None):
     """Rebuild the transcripts of `selected` [(video_id, path)] with the current generator and overwrite
     each existing file in place. A video that is no longer public, has no usable captions, or whose
     description still has a template placeholder leaves its file untouched."""
     by_id = {get_id(v): v for v in videos}
     regenerated = []
-    failed = []
+    # Videos that were tried and kept their old file; the caller may pass a list to receive them.
+    failed = [] if failed is None else failed
     for i, (video_id, path) in enumerate(selected):
         video = by_id.get(video_id)
         if video is None:
@@ -390,6 +393,11 @@ def regenerate_transcripts(args, selected, videos):
             print(f"Skipping video {video_id}: {e}; its transcript is left as it is.")
             failed.append(video_id)
         except Exception as e:
+            if is_openai_setup_error(e):
+                # Every remaining video would fail the same way after its captions (250 units) were fetched.
+                raise OpenAISetupError(f"OpenAI refused the request for video {video_id} ({type(e).__name__}); "
+                                       f"check OPENAI_API_KEY, its access and credit, and MODEL. "
+                                       f"{len(regenerated)} transcripts were regenerated before it.") from e
             # One video's OpenAI or YouTube error must not discard the rest of the batch. Only the
             # video ID and the error type are logged, never the title or the response.
             print(f"Failed to regenerate video {video_id} ({type(e).__name__}); its transcript is left as it is.")
@@ -487,6 +495,11 @@ def dedupe_description(description):
 # repositories and other content are kept.
 OFFICIAL_HANDLES = {"grafana", "grafanalabs", "grafana-labs", "grafana_labs", "grafanacon", "k6_io", "k6io",
                     "grafana_k6", "grafanak6", "grafana-community", "grafanacommunity"}
+# Open source projects' own accounts that descriptions link to; they are not a person's profile.
+PROJECT_HANDLES = {"open-telemetry", "opentelemetry", "otel", "prometheus", "prometheusio", "prometheus-community",
+                   "kubernetes", "kubernetesio", "cncf", "cloud-native-computing-foundation", "ebpf-io", "ebpfio",
+                   "cilium", "jaegertracing", "fluent", "envoyproxy", "argoproj", "helm", "golang", "nodejs",
+                   "python", "rust-lang", "github"}
 CONTACT_HEADING = re.compile(
     r"^\s*(?:contact|contacto|contato|contacts|contactos|connect with)\b[^:\n]*:\s*$",
     re.IGNORECASE)
@@ -496,13 +509,13 @@ URL_PATTERN = re.compile(r"https?://[^\s<>\"')\]]+")
 def is_personal_link(url):
     """True for a link to a person's own social profile: LinkedIn /in/, an X/Twitter, Instagram, TikTok,
     Threads or Facebook account, a Mastodon or Bluesky profile, or a GitHub user (not a repository)
-    that is not one of Grafana's own accounts."""
+    that is not one of Grafana's own accounts or a known open source project's (PROJECT_HANDLES)."""
     parsed = urllib.parse.urlparse(url)
     host = parsed.netloc.lower().split(":")[0]
     host = host[4:] if host.startswith("www.") else host
     parts = [p for p in parsed.path.split("/") if p]
     first = parts[0].lower().lstrip("@") if parts else ""
-    if first in OFFICIAL_HANDLES:
+    if first in OFFICIAL_HANDLES or first in PROJECT_HANDLES:
         return False
     if host.endswith("linkedin.com"):
         return first in ("in", "pub")
@@ -510,7 +523,8 @@ def is_personal_link(url):
                 "mobile.twitter.com"):
         return bool(parts) and first not in ("hashtag", "search", "events", "i", "intent", "share", "explore")
     if host == "bsky.app":
-        return len(parts) >= 2 and parts[0] == "profile" and parts[1].split(".")[0].lower() not in OFFICIAL_HANDLES
+        handle = parts[1].split(".")[0].lower() if len(parts) >= 2 else ""
+        return parts[:1] == ["profile"] and bool(handle) and handle not in OFFICIAL_HANDLES | PROJECT_HANDLES
     if host == "github.com":
         return len(parts) == 1
     # Mastodon and similar: https://<instance>/@user
@@ -521,7 +535,7 @@ def is_official_link(url):
     """True for a link on a Grafana domain or to one of Grafana's own accounts or repositories."""
     parsed = urllib.parse.urlparse(url)
     host = parsed.netloc.lower().split(":")[0]
-    if host == "grafana.com" or host.endswith((".grafana.com", "grafana.net", "k6.io")):
+    if host in ("grafana.com", "grafana.net", "k6.io") or host.endswith((".grafana.com", ".grafana.net", ".k6.io")):
         return True
     parts = [p for p in parsed.path.split("/") if p]
     return bool(parts) and parts[0].lower().lstrip("@") in OFFICIAL_HANDLES
@@ -688,6 +702,12 @@ BOLD_LABEL = re.compile(r'^(\s*(?:[-*>]\s+)?)(?:\*\*|__)([^*_:\n]{1,40}?)(?::\s*
 PLAIN_LABEL = re.compile(
     r'^(\s*(?:[-*>]\s+)?)((?i:speaker|host|guest|moderator|interviewer|audience(?: member)?)(?:\s*\d+)?'
     r'|[A-Z][\w.\'-]*(?:\s+[A-Z][\w.\'-]*){0,2}(?=:\s*["\u201c]))\s*:\s*(.*)$')
+# An unquoted 'Marty: Hey, yeah!' could also be ordinary text ("Note: ..."), so it counts as a label only when
+# two or more lines of the same chunk start that way, the shape of a dialogue the cleanup wrote.
+UNQUOTED_NAME_LABEL = re.compile(r"^(\s*(?:[-*>]\s+)?)([A-Z][\w.'-]*(?:\s+[A-Z][\w.'-]*){0,2}):\s+(\S.*)$")
+# Lead words that start ordinary text with a colon, never a speaker's name.
+NOT_SPEAKER_NAMES = {"note", "tip", "example", "examples", "step", "warning", "important", "update", "summary",
+                     "topics", "agenda", "question", "answer", "reminder", "bonus", "spoiler", "fun fact", "pro tip"}
 MARKDOWN_HEADING = re.compile(r"^\s*#{1,6}\s+(.*?)\s*#*\s*$")
 QUOTED = re.compile(r'^["\u201c](.*)["\u201d]$')
 
@@ -723,6 +743,13 @@ def remove_invented_structure(cleaned, source):
     were said there, so they stay as plain words: "Zack, do you want to add a link". A heading is kept
     as plain text when its words are in the source, and dropped when the cleanup made it up."""
     source_words = f" {normalized_words(source)} "
+    def unquoted_label(line):
+        match = UNQUOTED_NAME_LABEL.match(line)
+        if not match or BOLD_LABEL.match(line) or PLAIN_LABEL.match(line):
+            return None
+        return None if match.group(2).lower() in NOT_SPEAKER_NAMES else match
+
+    dialogue = sum(1 for line in cleaned.splitlines() if unquoted_label(line)) >= 2
     lines = []
     for line in cleaned.splitlines():
         heading = MARKDOWN_HEADING.match(line)
@@ -731,7 +758,7 @@ def remove_invented_structure(cleaned, source):
             if words and f" {words} " in source_words:
                 lines.append(heading.group(1))
             continue
-        match = BOLD_LABEL.match(line) or PLAIN_LABEL.match(line)
+        match = BOLD_LABEL.match(line) or PLAIN_LABEL.match(line) or (dialogue and unquoted_label(line))
         if match and not label_in_source(match.group(2), source):
             prefix, rest = match.group(1), match.group(3).strip()
             quoted = QUOTED.match(rest)
@@ -1011,6 +1038,23 @@ class DegradedRegeneration(Exception):
     """The regenerated text is worse than what the existing file already has."""
 
 
+class OpenAISetupError(Exception):
+    """OpenAI refuses every request (bad or revoked key, no access, unknown model, no credit), so going on
+    would spend YouTube quota on each remaining video for nothing."""
+
+
+# transcripts.py exits with this when a regeneration batch finished but some videos kept their old file, so
+# the workflow can still open the PR with the rest and then fail the job.
+PARTIAL_FAILURE_EXIT = 3
+
+
+def is_openai_setup_error(error):
+    """True for an OpenAI error that every later request would hit too, as opposed to one video's problem."""
+    if isinstance(error, (openai.AuthenticationError, openai.PermissionDeniedError, openai.NotFoundError)):
+        return True
+    return isinstance(error, openai.RateLimitError) and getattr(error, "code", None) == "insufficient_quota"
+
+
 RAW_HEADING = "## Raw YouTube Transcript"
 
 
@@ -1024,11 +1068,13 @@ def degraded_reason(existing, summary, cleaned_up, chapters, transcript, short):
         return "the new summary is the 'Summary not available' fallback"
     if "## Chapters" in before_raw and not short and (not chapters or chapters == "Chapters not available"):
         return "the existing chapters would be lost"
-    # Cleaned text is about as long as the raw transcript, while the summary and chapters after the URL line
-    # are short, so a long remainder means the file has cleaned text that the new result lacks.
-    remainder = before_raw.split("\nURL: ", 1)[-1]
-    if not cleaned_up and not short and len(remainder) > 0.5 * len(transcript):
-        return "the existing cleaned-up text would be lost"
+    # Cleaned text is about as long as the raw transcript, while the summary and chapters are short, so a long
+    # text after "## Summary" means the file has cleaned text that the new result lacks. A file without the raw
+    # transcript heading is the old format ("Transcript: <raw text>"), which never had cleaned text.
+    if RAW_HEADING in existing and "## Summary" in before_raw and not cleaned_up and not short:
+        after_summary = before_raw.split("## Summary", 1)[1]
+        if len(after_summary) > 0.5 * len(transcript):
+            return "the existing cleaned-up text would be lost"
     return None
 
 
@@ -1213,8 +1259,25 @@ def main_regenerate(args):
     selected = select_regeneration(args, existing_files_by_id(args.path))
     print(f"Regenerating {len(selected)} existing transcripts.")
     videos = fetch_video_details([v for v, _ in selected])
-    regenerated = regenerate_transcripts(args, selected, videos)
+    failed = []
+    regenerated = regenerate_transcripts(args, selected, videos, failed)
     print(f"Done: {len(regenerated)} of {len(selected)} transcripts regenerated.")
+    write_step_summary(len(selected), regenerated, failed)
+    if failed:
+        return PARTIAL_FAILURE_EXIT
+    return 0
+
+
+def write_step_summary(selected_count, regenerated, failed):
+    """In GitHub Actions, list the regeneration result in the job summary (video IDs only)."""
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not summary_path:
+        return
+    with open(summary_path, "a", encoding="utf-8") as summary:
+        summary.write(f"### Regeneration\n{len(regenerated)} of {selected_count} transcripts regenerated.\n")
+        if failed:
+            summary.write(f"Not regenerated (old file kept; rerun with `--video-ids=`): "
+                          f"`{','.join(failed)}`\n")
 
 
 def main(args):
@@ -1323,9 +1386,11 @@ def validate_args(parser, args):
             parser.error('--offset only works with --limit')
 
 
-if __name__ == "__main__":
+def run_cli(argv=None):
+    """Parse the command line, run, and return the process exit status: 0, PARTIAL_FAILURE_EXIT when a
+    regeneration batch left some videos with their old file, or an error message (status 1)."""
     parser = build_parser()
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     validate_args(parser, args)
 
     if args.days is not None:
@@ -1335,9 +1400,15 @@ if __name__ == "__main__":
         args.end = (now + timedelta(days=1)).strftime('%Y-%m-%dT%H:%M:%SZ')
 
     try:
-        main(args)
+        return main(args) or 0
     except captions_api.CaptionsAuthError as e:
-        sys.exit(f"ERROR: {e}")
+        return f"ERROR: {e}"
     except captions_api.QuotaExhausted as e:
         # Raised while listing videos, before any transcript was fetched.
-        sys.exit(f"ERROR: {e}")
+        return f"ERROR: {e}"
+    except OpenAISetupError as e:
+        return f"ERROR: {e}"
+
+
+if __name__ == "__main__":
+    sys.exit(run_cli())

@@ -10,7 +10,7 @@ The `transcripts.py` script performs the following operations:
 2. **Downloads Transcripts**: Gets raw transcripts from YouTube's automatic captions
 3. **AI Processing**: Uses OpenAI to:
    - Generate concise summaries of each video
-   - Clean up and improve transcript readability (if the cleaned text is still much shorter than the original after a retry, only the raw transcript is written). Captions do not say who is speaking, so speaker labels (such as `**Marty:**`) that the cleanup adds are removed unless the captions themselves have that label, and headings it adds are removed (kept as plain text when their words were spoken)
+   - Clean up and improve transcript readability (if the cleaned text is still much shorter than the original after a retry, only the raw transcript is written). Captions do not say who is speaking, so speaker labels that the cleanup adds in the common forms (such as `**Marty:**`) are removed unless the captions themselves have that label, and headings it adds are removed (kept as plain text when their words were spoken)
    - Create YouTube-style chapters with timestamps (human-written timestamps in the description are reused; no generic or repeated chapter titles; the list always starts at 00:00:00 (with a neutral "Intro" when the first part has no chapter of its own) and has at least three chapters, otherwise there are none; none for very short videos)
 4. **Rate Limiting**: Includes built-in delays to respect API limits:
    - 5-15 second random delays between pagination requests
@@ -66,12 +66,19 @@ file is left untouched. It needs OpenAI credentials, because without them the fi
 "Summary not available".
 
 A failure on one video (an OpenAI or YouTube error) is logged by video ID and does not stop the batch; that video
-keeps its old file and the IDs are listed at the end so you can rerun them with `--video-ids=`. A result that is
-worse than the existing file (the "Summary not available" fallback, no chapters, or no cleaned-up text where the
-file had them) is not written either. `--regenerate` refuses `--days`, `--start`, `--end`, `--channel` and
+keeps its old file and the IDs are listed at the end (and in the job summary of a workflow run) so you can rerun
+them with `--video-ids=`. A result that is worse than the existing file (the "Summary not available" fallback, no
+chapters, or no cleaned-up text where the file had them) is not written either and counts as a failure. When any
+video failed, `transcripts.py` exits with status 3; the workflow still opens the PR with the videos that were
+regenerated and then fails the job. An OpenAI error that every video would hit (a rejected or revoked key, no
+access, an unknown model, no credit left) stops the batch at once with an error, so it does not spend 250 quota
+units on each remaining video. `--regenerate` refuses `--days`, `--start`, `--end`, `--channel` and
 `--playlist` (it would ignore them), `--video-ids` together with `--limit` or `--offset`, and a `--limit` below 1 or
-a negative `--offset`. Always read the regenerated text against its raw transcript before merging: invented
-speaker labels and headings are removed automatically, but the cleanup can still reword or invent sentences.
+a negative `--offset`, and `--video-ids` with no IDs in it. The workflow passes every input it was given, so
+the same combinations fail there too. Always read the regenerated text against its raw transcript before
+merging: invented speaker labels in the common forms (`**Name:**`, `Name: "..."`, `Speaker 1:`, or several
+lines of a chunk starting `Name:`) and headings are removed automatically, but a label in another form, a
+reworded sentence or an invented one can still get through.
 
 ```bash
 # Specific videos
@@ -90,7 +97,21 @@ is 36 videos per day. The tree has 780 transcript files but only 749 unique vide
 that is about 21 days if nothing else uses the quota. The
 weekly refresh needs about 2,700 units (see above), so on a day with both, a batch of 30 would use
 30 x 250 = 7,500 + 2,700 = 10,200, over the 10,000 limit. Run a batch of at most 28 a day
-(`--limit 28 --offset 28*N`): 28 x 250 = 7,000 + 2,700 = 9,700. At 28 a day, about 750 videos take about 27 days. Review the PR of each batch before the next.
+(`--limit 28 --offset 28*N`): 28 x 250 = 7,000 + 2,700 = 9,700. At 28 a day, about 750 videos take about 27 days.
+
+**Time:** the oldest transcripts are often hour-long talks, which take about 3-5 minutes each (up to nine cleanup
+calls, one chapter call per window, a summary and a 10-30 second pause), so a batch of 28 can take two hours or
+more. Regeneration runs of the workflow therefore get a 240-minute timeout (the weekly run keeps 60). A job killed
+by its timeout opens no PR, and the quota and OpenAI spend of that batch are lost. Check the time the first real
+batch takes, and use a smaller `limit` if it comes close to the timeout.
+
+**One batch at a time:** every batch opens or updates the same PR branch, `automation/regenerate-transcripts`,
+so a new batch replaces the changes of a batch whose PR is still open. Merge (or close) each batch's PR before
+starting the next. The weekly refresh and regeneration share one concurrency group, because they spend the
+same quota: a run started while another is running waits, but GitHub keeps only one waiting run, so starting a
+batch while another run is already waiting cancels the waiting one. That can be a scheduled Monday refresh,
+which then shows as cancelled and is skipped for that week; avoid starting batches on Monday mornings (UTC), or
+re-run the refresh by hand.
 Pass the IDs with `=` (`--video-ids=ID1,ID2`): some video IDs start with `-`, which argparse would otherwise read
 as an option. Regeneration PRs use their own branch, `automation/regenerate-transcripts`, so they never overwrite
 the weekly refresh PR.
@@ -252,4 +273,5 @@ Repeated lines in a description (such as a doubled "Thanks for watching!") are w
 Personal contact links are not copied from the description: a "Contact <name>:" (or "Contacto <name>:") block
 loses every link that is not Grafana's own (the heading goes too when nothing is left), and elsewhere a link to a
 person's LinkedIn (`/in/`), X/Twitter, Mastodon, Bluesky, Instagram, TikTok, Threads, Facebook or GitHub profile is
-removed. Grafana's own accounts, grafana.com links, repositories and other content links are kept.
+removed. Grafana's own accounts, grafana.com links, well-known open source project accounts (such as
+`github.com/open-telemetry` or `x.com/prometheusio`), repositories and other content links are kept.

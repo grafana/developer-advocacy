@@ -47,7 +47,9 @@ concurrency:
 jobs:
   refresh:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # Regeneration rebuilds old, often hour-long videos: about 3-5 minutes each, so a batch of 28 needs more
+    # than the weekly run's hour. A job killed by its timeout opens no PR and loses the batch's quota.
+    timeout-minutes: ${{ inputs.regenerate == true && 240 || 60 }}
     permissions:
       contents: write # create-pull-request pushes the automation branch
       pull-requests: write # ... and opens the PR
@@ -93,6 +95,7 @@ jobs:
             OPENAI_API_KEY=openai:api_key
 
       - name: Fetch transcripts
+        id: fetch
         working-directory: transcripts
         env:
           YOUTUBE_OAUTH_CLIENT_ID: ${{ fromJSON(steps.get-secrets.outputs.secrets).YOUTUBE_OAUTH_CLIENT_ID }}
@@ -100,20 +103,8 @@ jobs:
           YOUTUBE_OAUTH_REFRESH_TOKEN: ${{ fromJSON(steps.get-secrets.outputs.secrets).YOUTUBE_OAUTH_REFRESH_TOKEN }}
           OPENAI_API_KEY: ${{ fromJSON(steps.get-secrets.outputs.secrets).OPENAI_API_KEY }}
           PYTHONUNBUFFERED: "1"
-        run: |
-          if [ "$REGENERATE" = "true" ]; then
-            # Rebuild existing transcripts in place; each costs 250 quota units (see the README).
-            if [ -n "$VIDEO_IDS" ]; then
-              python transcripts.py --regenerate --video-ids="$VIDEO_IDS"
-            elif [ -n "$LIMIT" ]; then
-              python transcripts.py --regenerate --limit "$LIMIT" --offset "$OFFSET"
-            else
-              echo "regenerate needs video_ids or limit" >&2
-              exit 1
-            fi
-          else
-            python transcripts.py --days "$DAYS"
-          fi
+        # Rebuilds existing transcripts in place when REGENERATE is true (250 quota units each, see the README).
+        run: ./workflow_fetch.sh
 
       - name: Regenerate the recurring shows index
         working-directory: transcripts
@@ -154,3 +145,11 @@ jobs:
 
             Please skim the new transcripts and the summaries, then merge. See `transcripts/README.md`
             ("How this runs") for owners and what to do if a run fails.
+
+      # A regeneration batch where some videos kept their old file: the PR above has the rest, and the job
+      # fails so the run is not green. The video IDs are in the job summary.
+      - name: Fail when some videos were not regenerated
+        if: steps.fetch.outputs.partial == 'true'
+        run: |
+          echo "::error::Some videos were not regenerated and kept their old file; see the job summary for their IDs."
+          exit 1
