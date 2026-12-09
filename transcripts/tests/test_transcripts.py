@@ -44,6 +44,12 @@ class IndexFirstSentenceTests(unittest.TestCase):
                 f"The show is titled {title} and was held on February 8, 2024.",
             )
 
+    def test_dotted_abbreviations_do_not_end_the_sentence(self):
+        # Review nit 8: "e.g.", "i.e." and "U.S." cut the index line.
+        for text in ("Tools, e.g. Loki and Tempo, are covered.", "That is, i.e. the defaults, are fine.",
+                     "It ships from the U.S. to everyone."):
+            self.assertEqual(rsi.one_line(text + " More text follows."), text)
+
 
 class DirTestCase(unittest.TestCase):
     def setUp(self):
@@ -1079,6 +1085,39 @@ class CleanupRuleReviewTests(DirTestCase):
         self.assertIn("Hey, yeah! We demoed these.", out)
         # A single "Word:" line is ordinary text, not a dialogue.
         self.assertEqual(t.remove_invented_structure("Note: this stays.", "note this stays"), "Note: this stays.")
+
+    def test_a_credit_keeps_its_text_when_only_the_link_is_removed(self):
+        # Review nit 3: "Jane Doe (https://linkedin.com/in/jane)" lost the whole line.
+        out = t.strip_personal_links("Thanks to Jane Doe (https://www.linkedin.com/in/jane)\nJane Doe (https://linkedin.com/in/jane)\n"
+                                     "LinkedIn: https://www.linkedin.com/in/jane\n📱 X: https://x.com/jane\n"
+                                     "Follow Ed on X: https://x.com/ed")
+        self.assertEqual(out, "Thanks to Jane Doe\nJane Doe")
+
+    def test_channel_and_blog_links_with_an_at_are_kept(self):
+        # Review nit 4: the Mastodon rule applied to every host.
+        for url in ("https://www.youtube.com/@GrafanaLabs", "https://youtube.com/@SomeCreator",
+                    "https://medium.com/@someauthor"):
+            self.assertFalse(t.is_personal_link(url), url)
+        self.assertTrue(t.is_personal_link("https://hachyderm.io/@someone"))
+
+    def test_a_contact_heading_stays_when_nothing_under_it_was_removed(self):
+        # Review nit 5: the heading went whenever the next line had no link.
+        text = "Contact us:\nAsk in the community forum.\n\nContacto Nicole:\n\nSite: https://someone-site.example\n\nEnd."
+        self.assertEqual(t.strip_personal_links(text), "Contact us:\nAsk in the community forum.\n\nEnd.")
+
+    def test_a_personal_site_after_a_blank_line_under_the_heading_is_removed(self):
+        text = "Contact Nicole:\n\nSite: https://someone-site.example\nRepo: https://github.com/grafana/grafana\n\nMore."
+        self.assertEqual(t.strip_personal_links(text),
+                         "Contact Nicole:\n\nRepo: https://github.com/grafana/grafana\n\nMore.")
+
+    def test_a_spoken_name_keeps_product_names_and_source_capitals(self):
+        # Review nit 6: "Zack, grafana Loki ..." lowercased a proper noun.
+        source = "Zack Grafana Loki is fast Marty Kubernetes runs it Zack so it works SJ Paella is new"
+        cleaned = ("**Zack:** Grafana Loki is fast.\n\n**Marty:** Kubernetes runs it.\n\n**Zack:** So it works.\n\n"
+                   "**SJ:** Paella is new.")
+        self.assertEqual(t.remove_invented_structure(cleaned, source),
+                         "Zack, Grafana Loki is fast.\n\nMarty, Kubernetes runs it.\n\nZack, so it works.\n\n"
+                         "SJ, Paella is new.")
 
 
 if __name__ == "__main__":

@@ -394,6 +394,15 @@ PROJECT_HANDLES = {"open-telemetry", "opentelemetry", "otel", "prometheus", "pro
                    "kubernetes", "kubernetesio", "cncf", "cloud-native-computing-foundation", "ebpf-io", "ebpfio",
                    "cilium", "jaegertracing", "fluent", "envoyproxy", "argoproj", "helm", "golang", "nodejs",
                    "python", "rust-lang", "github"}
+# Hosts where /@name is a channel or a blog rather than a personal profile.
+AT_PATH_CONTENT_HOSTS = {"youtube.com", "m.youtube.com", "music.youtube.com", "medium.com"}
+# What is left of a line once its personal link is removed, when that is only the link's label ("LinkedIn:",
+# "Follow Ed on X:", "My site") rather than text worth keeping.
+LINK_LABEL = re.compile(
+    r"^(?:(?:my|our|personal)\s+)?(?:linkedin|x|twitter|mastodon|github|bluesky|bsky|instagram|insta|tiktok|"
+    r"threads|facebook|fb|site|website|web|blog|homepage|social|socials|profile|"
+    r"(?:follow|connect with|find)(?:\s+\w+)?(?:\s+on\s+\w+)?)$", re.IGNORECASE)
+EMPTY_BRACKETS = re.compile(r"\(\s*\)|\[\s*\]|<\s*>")
 CONTACT_HEADING = re.compile(
     r"^\s*(?:contact|contacto|contato|contacts|contactos|connect with)\b[^:\n]*:\s*$",
     re.IGNORECASE)
@@ -402,8 +411,9 @@ URL_PATTERN = re.compile(r"https?://[^\s<>\"')\]]+")
 
 def is_personal_link(url):
     """True for a link to a person's own social profile: LinkedIn /in/, an X/Twitter, Instagram, TikTok,
-    Threads or Facebook account, a Mastodon or Bluesky profile, or a GitHub user (not a repository)
-    that is not one of Grafana's own accounts or a known open source project's (PROJECT_HANDLES)."""
+    Threads or Facebook account, a Mastodon or Bluesky profile, or a GitHub account (github.com/<name>, a
+    person or an organisation; a repository is kept) that is not one of Grafana's own accounts or a known
+    open source project's (PROJECT_HANDLES)."""
     parsed = urllib.parse.urlparse(url)
     host = parsed.netloc.lower().split(":")[0]
     host = host[4:] if host.startswith("www.") else host
@@ -420,7 +430,11 @@ def is_personal_link(url):
         handle = parts[1].split(".")[0].lower() if len(parts) >= 2 else ""
         return parts[:1] == ["profile"] and bool(handle) and handle not in OFFICIAL_HANDLES | PROJECT_HANDLES
     if host == "github.com":
+        # github.com/<name> is a person or an organisation; only Grafana's and PROJECT_HANDLES are kept.
         return len(parts) == 1
+    if host in AT_PATH_CONTENT_HOSTS:
+        # youtube.com/@Channel and medium.com/@author are channels and blogs, not profiles.
+        return False
     # Mastodon and similar: https://<instance>/@user
     return bool(parts) and parts[0].startswith("@") and len(parts) == 1
 
@@ -435,37 +449,59 @@ def is_official_link(url):
     return bool(parts) and parts[0].lower().lstrip("@") in OFFICIAL_HANDLES
 
 
+def is_link_label(text):
+    """True when `text` is only a label for a link (or emoji and punctuation), with nothing else to keep."""
+    words = re.sub(r"[^\w\s]", " ", text).split()
+    return not words or LINK_LABEL.match(" ".join(words)) is not None
+
+
 def strip_personal_links(description):
-    """The description without personal contact links. In a "Contact <name>:" block every link that is
-    not Grafana's own is dropped (the block can hold a personal site, which no URL pattern recognises),
-    and the heading goes too when nothing is left under it. Elsewhere a line that is only a label and a
-    personal profile link is dropped, and a personal link inside other text is removed from it."""
+    """The description without personal contact links.
+
+    In a "Contact <name>:" block every link that is not Grafana's own is dropped (the block can hold a
+    personal site, which no URL pattern recognises). The block runs from the heading, across blank lines
+    before its first link, to the first line without a link. The heading goes too when links were removed
+    and none is left under it; a heading under which nothing was removed stays. Elsewhere a personal
+    profile link is removed from its line, and the line goes too when only the link's label is left."""
     kept, block = [], None
+
+    def flush(block):
+        links_kept = [line for line in block["lines"][1:] if line.strip()]
+        if block["removed"] and not links_kept:
+            return
+        kept.extend(block["lines"])
+
     for line in (description or "").splitlines():
         if CONTACT_HEADING.match(line):
-            block = [line]
+            if block is not None:
+                flush(block)
+            block = {"lines": [line], "removed": 0, "links": False}
             continue
         urls = [u.rstrip(".,;:!?") for u in URL_PATTERN.findall(line)]
         if block is not None:
             if urls:
+                block["links"] = True
                 if all(is_official_link(u) for u in urls):
-                    block.append(line)
+                    block["lines"].append(line)
+                else:
+                    block["removed"] += 1
                 continue
-            if len(block) > 1:
-                kept.extend(block)
+            if not line.strip() and not block["links"]:
+                block["lines"].append(line)
+                continue
+            flush(block)
             block = None
         personal = [u for u in urls if is_personal_link(u)]
         if personal:
             for url in personal:
                 line = line.replace(url, "")
-            remainder = line.strip(" \t-*\u2022|:,")
-            # What is left is only a label such as "LinkedIn:" or an emoji.
-            if not URL_PATTERN.search(line) and len(remainder) <= 30 and not remainder.endswith((".", "!", "?")):
+            line = EMPTY_BRACKETS.sub("", line)
+            if not URL_PATTERN.search(line) and is_link_label(line):
                 continue
-            line = re.sub(r"[ \t]{2,}", " ", line).rstrip()
+            line = re.sub(r"[ \t]{2,}", " ", line).rstrip(" \t:-,")
         kept.append(line)
-    if block is not None and len(block) > 1:
-        kept.extend(block)
+    if block is not None:
+        flush(block)
     return re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip("\n")
 
 
@@ -617,12 +653,19 @@ def label_in_source(label, source):
         re.search(rf">>\s*{name}\b", source, re.IGNORECASE) is not None
 
 
-def lower_first_word(text):
-    """`text` with its first letter lowercased, unless the first word is "I" (I'm, I'll...) or has
-    another capital (TraceQL, OTel), so it can follow a name and a comma."""
+# Names the first word of a sentence must keep capitalised: the glossary's products and projects.
+GLOSSARY_WORDS = {w.lower() for w in re.findall(r"[A-Za-z][\w-]*", GLOSSARY) if w[0].isupper()}
+
+
+def lower_first_word(text, source=""):
+    """`text` with its first letter lowercased, so it can follow a name and a comma. A name stays
+    capitalised: "I" (I'm, I'll...), a word with another capital (TraceQL, OTel), a glossary name (Grafana,
+    Loki, Tempo, Kubernetes) and a word the source itself capitalises."""
     first = text.split(" ", 1)[0]
-    if not first or first == "I" or first.startswith("I'") or first.startswith("I\u2019") or \
-            any(ch.isupper() for ch in first[1:]):
+    bare = re.sub(r"[^\w'\u2019-]", "", first)
+    if not bare or bare == "I" or bare.startswith(("I'", "I\u2019")) or any(ch.isupper() for ch in bare[1:]):
+        return text
+    if bare.lower() in GLOSSARY_WORDS or re.search(rf"\b{re.escape(bare)}\b", source):
         return text
     return text[0].lower() + text[1:]
 
@@ -661,7 +704,7 @@ def remove_invented_structure(cleaned, source):
             label = match.group(2).strip()
             spoken = normalized_words(f"{label} {' '.join(rest.split()[:3])}")
             if rest and f" {spoken} " in source_words:
-                rest = f"{label}, {lower_first_word(rest)}"
+                rest = f"{label}, {lower_first_word(rest, source)}"
             line = f"{prefix}{rest}"
             if not rest:
                 continue

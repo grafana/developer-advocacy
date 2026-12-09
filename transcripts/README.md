@@ -208,8 +208,14 @@ ellipsis (…) and a warning logged once per video. The model is not given the p
 call it the event date. The summary prompt (not the cleanup or chapter prompts) tells the model to take the event
 type from the title and description only; this is not enforced, and the output is not checked.
 Repeated lines in a description (such as a doubled "Thanks for watching!") are written once.
-Personal contact links are not copied from the description: a "Contact <name>:" (or "Contacto <name>:") block
-loses every link that is not Grafana's own (the heading goes too when nothing is left), and elsewhere a link to a
-person's LinkedIn (`/in/`), X/Twitter, Mastodon, Bluesky, Instagram, TikTok, Threads, Facebook or GitHub profile is
-removed. Grafana's own accounts, grafana.com links, well-known open source project accounts (such as
-`github.com/open-telemetry` or `x.com/prometheusio`), repositories and other content links are kept.
+Personal contact links are not copied from the description (nor given to the model):
+- A "Contact <name>:" (or "Contacto <name>:") block loses every link that is not Grafana's own, which covers
+  personal sites. The block runs from the heading, across blank lines before its first link, to the first line
+  without a link. The heading goes too when links were removed and none is left; otherwise it stays.
+- Elsewhere a link to a LinkedIn (`/in/`), X/Twitter, Mastodon, Bluesky, Instagram, TikTok, Threads or Facebook
+  profile, or to a GitHub account (`github.com/<name>`, which can be a person or an organisation), is removed
+  from its line. The line goes too when only the link's label is left ("LinkedIn:", "Follow Ed on X:");
+  otherwise its text stays ("Jane Doe (link)" becomes "Jane Doe").
+- Kept: Grafana's own accounts and domains, well-known open source project accounts (such as
+  `github.com/open-telemetry` or `x.com/prometheusio`), repositories, YouTube channels and Medium blogs
+  (`youtube.com/@...`, `medium.com/@...`) and other content links.

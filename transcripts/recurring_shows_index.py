@@ -87,12 +87,17 @@ def read_transcript(path):
 ABBREVIATIONS = {"ep", "feat", "ft", "vs", "dr", "mr", "mrs", "ms", "prof", "no", "inc", "co", "ltd", "etc", "approx", "st"}
 
 
+DOTTED_ABBREVIATION = re.compile(r"(?:^|[^\w.])(?:[A-Za-z]\.)+[A-Za-z]$")
+
+
 def first_sentence(text):
     """Text up to the first sentence end, ignoring periods in abbreviations and before digits."""
     for m in re.finditer(r"[.!?]\s+", text):
         word = re.search(r"(\w+)$", text[:m.start()])
         if m.group()[0] == "." and (
             (word and word.group(1).lower() in ABBREVIATIONS)
+            # Dotted abbreviations: "e.g.", "i.e.", "U.S.".
+            or DOTTED_ABBREVIATION.search(text[:m.start()])
             or text[m.end():m.end() + 1].isdigit()
         ):
             continue
