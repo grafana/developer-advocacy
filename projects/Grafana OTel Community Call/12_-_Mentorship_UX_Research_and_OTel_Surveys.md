@@ -42,13 +42,13 @@ Join the conversation, bring your questions, and learn how OpenTelemetry evolves
 - [x] Send the calendar invite ("this instance only").
 - [x] Get the Streamyard invite link into the calendar invite location field.
 - [x] Announce on the Grafana [Meetup]() page and the [Luma Grafana & Friends](https://luma.com/4l5p4ywz) calendar.
-- [ ] Slack: `#opentelemetry`, `#community-champions` (internal); public Grafana Slack `#opentelemetry` + events.
+- [x] Slack: `#opentelemetry`, `#community-champions` (internal); public Grafana Slack `#opentelemetry` + events.
 - [ ] Add to the monthly Community Calendar forum thread (community.grafana.com) and Google Calendar.
 - [ ] Create a community forum thread for the episode (same pattern as past ones).
-- [ ] Ask the guests if they want to do a live demo or share screen (e.g. the ux-research repo, survey results, the survey itself), and if so, do a quick screen-share check beforehand.
+- [x] Ask the guests if they want to do a live demo or share screen (e.g. the ux-research repo, survey results, the survey itself), and if so, do a quick screen-share check beforehand.
 - [x] Get the LinkedIn profile URLs for both guests and add them above and to the README.
-- [ ] Confirm which survey Andrej wants to talk about and what can be said publicly before it launches (see **[VERIFY]** below).
-- [ ] Ask Victoria if they want to mention their FOSS Backstage 2026 talk on Prometheus's first design mentorship.
+- [x] Confirm which survey Andrej wants to talk about and what can be said publicly before it launches.
+- [x] Ask Victoria if they want to mention their FOSS Backstage 2026 talk on Prometheus's first design mentorship.
 
 Reference links to gather ahead of time:
 
@@ -85,8 +85,7 @@ Candidate "next survey" issues in `sig-end-user` (confirm which one Andrej means
 
 ## Talking points
 
-> Tentative bullet points, not a script. Keep it casual and adjust with the guests. Items marked **[VERIFY]** need confirming with them first.
-
+> Tentative bullet points, not a script. Keep it casual and adjust as needed. 
 - Intro
   - *Hello and welcome to Grafana OTel Community Call. I'm `<name>`, a `<position>` at Grafana Labs, and today we're talking about mentorship, UX research and how surveys help make OpenTelemetry better for the people using it.*
 - Introduce guests: Victoria Nduka and Andrej Kiripolsky
@@ -106,15 +105,15 @@ Candidate "next survey" issues in `sig-end-user` (confirm which one Andrej means
   - Three approaches today: map everything to labels, selectively promote, or `target_info` with joins
   - Method: 6 stakeholder interviews, 7 user interviews, a survey with 134 responses (61 using OTel and Prometheus together)
   - Findings that surprised you: users don't distinguish resource attributes from labels, join syntax is a barrier, 78% cite documentation gaps, many don't know the "telescoping" pattern
-  - What has changed since the report? Docs updates, the UX Research Working Group introduced at PromCon EU 2025 **[VERIFY what has landed]**
+  - What has changed since the report? Docs updates, the UX Research Working Group introduced at PromCon EU 2025 
   - Longer term ideas: entities, first-class metadata storage in Prometheus
 - Surveys as a DevEx tool for OTel (Andrej)
   - What the End User SIG does and why surveys matter for maintainers
-  - Prometheus and OTel interoperability survey 2026 (published Sept 2026): 186 responses, 81 analysed, ease of use up from 3.1 to 3.6, "hard to use together" down from 29% to 10% **[VERIFY numbers are final]**
-  - What the open-ended answers asked for: unified data models, better resource attribute and metadata handling, less naming friction. What happened at the Prometheus Dev Summit in October? **[VERIFY]**
+  - Prometheus and OTel interoperability survey 2026 (published Sept 2026): 186 responses, 81 analysed, ease of use up from 3.1 to 3.6, "hard to use together" down from 29% to 10% 
+  - What the open-ended answers asked for: unified data models, better resource attribute and metadata handling, less naming friction. What happened at the Prometheus Dev Summit in October? 
   - How a survey goes from an idea to a blog post: questions, template, privacy, data in the `sig-end-user` repo, analysis, presenting to maintainers
   - Past surveys: Docs Usability (2024), Developer Experience and Contributor Experience (2025), Collector follow-up and Japanese community survey (2026)
-- The new survey **[VERIFY which one and what can be said before launch]**
+- The new survey 
   - Which survey is it, who is it for, and when does it open? Candidates: Docs Usability 2 (autumn 2026), Japanese Community Survey 2 (collection in Dec 2026), another one
   - What do you hope to learn, and what decisions could the results change?
   - How does this help developer experience for OTel? Connect to the DevEx SIG results, docs, and the Ecosystem Explorer UX research
@@ -134,23 +133,52 @@ Candidate "next survey" issues in `sig-end-user` (confirm which one Andrej means
 
 > Here are some points to discuss with the guests in the 15 minutes before the stream begins.
 
-- [ ] How do you pronounce your name?
-- [ ] Pronouns?
-- [ ] Reassure: talking points are a guide, not a script.
-- [ ] Screen-share check if doing a live demo.
-- [ ] Standard streaming logistics reminder (comments via private chat, can pivot away from any topic, stick around after for debrief, stall if host disconnects).
+- [x] How do you pronounce your name?
+- [x] Pronouns?
+- [x] Reassure: talking points are a guide, not a script.
+- [x] Screen-share check if doing a live demo.
+- [x] Standard streaming logistics reminder (comments via private chat, can pivot away from any topic, stick around after for debrief, stall if host disconnects).
 
 ## Post-show checklist
 
-- [ ] Add timestamps (at least four).
-- [ ] Add shared links to the video description.
+- [x] Add timestamps (at least four).
+- [x] Add shared links to the video description.
 - [ ] Add YouTube cards at relevant points.
-- [ ] Add to the "Grafana OTel Community Call" playlist.
-- [ ] Upload recording to the shared Drive folder.
-- [ ] Consider repurposing into shorts (e.g., "what is UX research in open source", "how to start with an LFX mentorship").
-- [ ] Promote on Grafana socials (X, Bluesky, LinkedIn).
-- [ ] Update the README table with the date and YouTube link.
+- [x] Add to the "Grafana OTel Community Call" playlist.
+- [x] Upload recording to the shared Drive folder.
+- [x] Consider repurposing into shorts (e.g., "what is UX research in open source", "how to start with an LFX mentorship").
+- [x] Promote on Grafana socials (X, Bluesky, LinkedIn).
+- [x] Update the README table with the date and YouTube link.
 
 ### Timestamps
 
-00:00:00 Introductions
+00:00 Welcome and introductions
+03:37 Victoria’s journey into open source
+07:57 Applying for mentorships: advice from a mentor
+11:31 Bringing UX research into developer communities
+16:04 Researching OTel resource attributes in Prometheus
+19:15 Research findings: query complexity and documentation gaps
+22:34 Why the OpenTelemetry End User SIG matters
+26:20 Blueprints, reference implementations and OTel in Practice
+30:05 Surveys and improving Prometheus–OTel interoperability
+33:20 The next contributor experience survey
+36:20 Understanding newcomer and maintainer challenges
+38:45 What makes contributors stay in a community?
+48:37 Who the next survey is for and how to participate
+51:24 How to join and contribute to the End User SIG
+57:11 Closing and holiday wishes
+
+### URLs shared during the stream
+ https://mentorship.linuxfoundation.org/#projects_all
+- https://www.outreachy.org/
+- https://www.youtube.com/watch?v=Dv5RrZ-qvYY
+- https://www.cncf.io/blog/2025/08/25/how-should-prometheus-handle-opentelemetry-resource-attributes-a-ux-research-report/
+- https://github.com/open-telemetry/sig-end-user/blob/main/README.md#get-involved
+- https://opentelemetry.io/docs/guidance/blueprints/
+- https://opentelemetry.io/blog/2026/otel-prometheus-interoperability/
+- https://opentelemetry.io/blog/2025/contribex-survey-results/
+- https://opentelemetry.io/blog/2026/case-for-opentelemetry-maintainership/
+- https://github.com/open-telemetry/sig-end-user/issues/431
+- https://opentelemetry.io/blog/2026/otel-collector-follow-up-survey-analysis/
+- https://www.youtube.com/live/jIFv-5FbjsQ
+- https://github.com/open-telemetry/sig-end-user/tree/main/end-user-surveys#readmethebiblegarth 
