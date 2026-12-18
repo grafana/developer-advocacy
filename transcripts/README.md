@@ -55,6 +55,73 @@ The repository is public, so the logs show **counts only**. To see which files a
 
 Actions tab, "Refresh YouTube transcripts", "Run workflow". Set `days` to go further back and tick `dry_run` to fetch and regenerate without opening a PR. Or from a terminal: `gh workflow run refresh-transcripts.yml -f days=30`.
 
+### Regenerate existing transcripts
+
+`transcripts.py` normally skips a video that already has a transcript. To rebuild existing ones with the
+current generator (for example after the generator improves), use regenerate mode. It overwrites the
+existing file in place, keeping its filename so links to it do not break, and uses exactly the same path as a
+new transcript: official captions API, OpenAI summary, cleanup and chapters. Non-public or unaired videos,
+videos with a template placeholder in the description, and videos without usable captions are skipped and their
+file is left untouched. It needs OpenAI credentials, because without them the files would be overwritten with
+"Summary not available".
+
+A failure on one video (an OpenAI or YouTube error) is logged by video ID and does not stop the batch; that video
+keeps its old file and the IDs are listed at the end (and in the job summary of a workflow run) so you can rerun
+them with `--video-ids=`. A result that is worse than the existing file (the "Summary not available" fallback, no
+chapters, or no cleaned-up text where the file had them) is not written either and counts as a failure. A
+"Chapters not available" result with an OpenAI key is not a failure: it means fewer than three chapters
+survived, which is a real answer for that video. When any video failed, `transcripts.py` exits with status 3;
+the workflow still opens the PR with the videos that were regenerated and then fails the job.
+
+Some errors would hit every remaining video: OpenAI refusing the key (rejected or revoked, no access, an unknown
+model, no credit left), YouTube rejecting the OAuth credentials, or the quota budget running out. These stop the
+batch before the next video, so it does not spend 250 quota units on each one. The files already regenerated
+are kept, and the job summary lists the videos not reached so you can rerun them with `--video-ids=`. A spent
+quota budget exits with status 3; a rejected OpenAI key or YouTube credentials exit with status 4 and the reason.
+For both, the workflow opens the PR with what was done and then fails the job.
+
+`--regenerate` refuses `--days`, `--start`, `--end`, `--channel` and `--playlist` (it would ignore them),
+`--video-ids` together with `--limit` or `--offset`, a `--limit` below 1 or a negative `--offset`, and
+`--video-ids` with no IDs in it. Without `--regenerate`, `--limit 0` still means no limit. The workflow passes
+every input it was given, so the same combinations fail there too. Always read the regenerated text against its
+raw transcript before merging: the cleanup can reword sentences or invent ones.
+
+```bash
+# Specific videos
+python3 transcripts.py --regenerate --video-ids=ID1,ID2
+# A batch: the 10 oldest transcripts (by filename, so publish time), then the next 10
+python3 transcripts.py --regenerate --limit 10
+python3 transcripts.py --regenerate --limit 10 --offset 10
+```
+
+Or run the workflow ("Run workflow" with `regenerate` ticked and `video_ids`, or `limit` and `offset`), which
+reads the credentials from Vault and opens a PR with the changed files. Scheduled runs are unchanged.
+
+**Quota maths:** each video costs 250 units (a `captions.list` at 50 plus a `captions.download` at 200) plus 1 unit
+per 50 videos for their details, against 10,000 a day. The run stops at `YOUTUBE_QUOTA_BUDGET` (default 9000), which
+is 36 videos per day. The tree has 780 transcript files but only 749 unique video IDs, so about 750 videos; at 36 a day
+that is about 21 days if nothing else uses the quota. The
+weekly refresh needs about 2,700 units (see above), so on a day with both, a batch of 30 would use
+30 x 250 = 7,500 + 2,700 = 10,200, over the 10,000 limit. Run a batch of at most 28 a day
+(`--limit 28 --offset 28*N`): 28 x 250 = 7,000 + 2,700 = 9,700. At 28 a day, about 750 videos take about 27 days.
+
+**Time:** the oldest transcripts are often hour-long talks, which take about 3-5 minutes each (up to nine cleanup
+calls, one chapter call per window, a summary and a 10-30 second pause), so a batch of 28 can take two hours or
+more. Regeneration runs of the workflow therefore get a 240-minute timeout (the weekly run keeps 60). A job killed
+by its timeout opens no PR, and the quota and OpenAI spend of that batch are lost. Check the time the first real
+batch takes, and use a smaller `limit` if it comes close to the timeout.
+
+**One batch at a time:** every batch opens or updates the same PR branch, `automation/regenerate-transcripts`,
+so a new batch replaces the changes of a batch whose PR is still open. Merge (or close) each batch's PR before
+starting the next. The weekly refresh and regeneration share one concurrency group, because they spend the
+same quota: a run started while another is running waits, but GitHub keeps only one waiting run, so starting a
+batch while another run is already waiting cancels the waiting one. That can be a scheduled Monday refresh,
+which then shows as cancelled and is skipped for that week; avoid starting batches on Monday mornings (UTC), or
+re-run the refresh by hand.
+Pass the IDs with `=` (`--video-ids=ID1,ID2`): some video IDs start with `-`, which argparse would otherwise read
+as an option. Regeneration PRs use their own branch, `automation/regenerate-transcripts`, so they never overwrite
+the weekly refresh PR.
+
 ### If it fails
 
 GitHub emails the people who last changed the schedule or triggered the run when a scheduled run fails. Check the run log:
@@ -156,6 +223,7 @@ python3 transcripts.py -p PLAYLIST_ID
 - `-p, --playlist`: YouTube playlist ID
 - `-s, --start`: Start date (ISO 8601 format)
 - `-e, --end`: End date (ISO 8601 format)
+- `--regenerate`, `--video-ids`, `--offset`: rebuild existing transcripts (see [Regenerate existing transcripts](#regenerate-existing-transcripts))
 
 ## Output Files
 

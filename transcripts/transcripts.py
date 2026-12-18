@@ -11,6 +11,7 @@ import openai
 import sys
 import time
 import random
+import contextlib
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -305,6 +306,140 @@ def fetch_transcripts(args, videos):
             time.sleep(delay)
     
     return processed
+
+def existing_files_by_id(directory):
+    """{video ID: path} of every transcript in `directory`, in filename (so publish time) order.
+    If two files claim one video, the first by filename is used."""
+    files = {}
+    for name in sorted(os.listdir(directory)):
+        if name.endswith(".md"):
+            path = os.path.join(directory, name)
+            for video_id in video_ids_in_file(path):
+                files.setdefault(video_id, path)
+    return files
+
+
+def select_regeneration(args, files):
+    """The video IDs to regenerate, in order, as a list of (video_id, path).
+
+    --video-ids picks those videos (each must already have a transcript); otherwise --limit takes the
+    first N transcripts by filename, which is oldest publish time first and does not change between
+    runs, so successive batches need `--offset` to continue where the last one stopped."""
+    if args.video_ids:
+        wanted = [v.strip() for v in args.video_ids.split(",") if v.strip()]
+        if not wanted:
+            raise SystemExit("ERROR: --video-ids has no video IDs in it.")
+        missing = [v for v in wanted if v not in files]
+        if missing:
+            raise SystemExit(f"ERROR: no existing transcript for: {', '.join(missing)}. "
+                             f"Regeneration only rebuilds transcripts that already exist.")
+        return [(v, files[v]) for v in dict.fromkeys(wanted)]
+    if not args.limit:
+        raise SystemExit("ERROR: --regenerate needs --video-ids or --limit.")
+    return list(files.items())[args.offset:args.offset + args.limit]
+
+
+def fetch_video_details(video_ids):
+    """videos.list details (snippet, status) for the given IDs, 50 per request (1 quota unit each).
+    IDs YouTube does not return (deleted or private to this account) are simply absent."""
+    youtube = build_youtube()
+    videos = []
+    for i in range(0, len(video_ids), 50):
+        response = youtube.videos().list(part='snippet,status', id=','.join(video_ids[i:i + 50])).execute()
+        videos.extend(response.get('items', []))
+    return videos
+
+
+class RegenerationReport:
+    """What a regeneration batch did, beyond the regenerated videos it returns.
+
+    failed: videos that were tried and kept their old file. not_reached: videos the batch stopped before
+    (quota spent, or an error every video would hit). stopped: why the batch stopped early because of such
+    an error, or None."""
+
+    def __init__(self):
+        self.failed = []
+        self.not_reached = []
+        self.stopped = None
+
+
+def regenerate_transcripts(args, selected, videos, report=None):
+    """Rebuild the transcripts of `selected` [(video_id, path)] with the current generator and overwrite
+    each existing file in place. A video that is no longer public, has no usable captions, or whose
+    description still has a template placeholder leaves its file untouched.
+
+    The batch never raises for a video: the files already rewritten stay, and `report` (a
+    RegenerationReport the caller may pass) says which videos failed or were not reached and why it stopped."""
+    by_id = {get_id(v): v for v in videos}
+    regenerated = []
+    report = RegenerationReport() if report is None else report
+    failed = report.failed
+
+    def stop_before(index):
+        report.not_reached.extend(v for v, _ in selected[index:])
+
+    for i, (video_id, path) in enumerate(selected):
+        video = by_id.get(video_id)
+        if video is None:
+            print(f"Skipping video {video_id} because YouTube did not return it; its transcript is left as it is.")
+            continue
+        reason = not_public_reason(video)
+        if reason:
+            print(f"Skipping video {video_id} because {reason}; its transcript is left as it is.")
+            continue
+        placeholder = find_placeholder(video['snippet'].get('description', ''))
+        if placeholder:
+            print(f"Skipping video {video_id} because its description still has a template placeholder.")
+            continue
+
+        print(f"Regenerating video {i+1}/{len(selected)}: {video_id}")
+        try:
+            transcript_text, timestamped_text = get_transcript(video_id)
+            if not transcript_text:
+                print(f"Skipping video {video_id} due to transcript issues; its transcript is left as it is.")
+                continue
+            video['transcript'] = transcript_text
+            video['timestamped'] = timestamped_text
+            write_markdown(args, video, filename=path, regenerating=True)
+            regenerated.append(video)
+        except captions_api.QuotaExhausted as e:
+            # Raised before this video's captions were fetched, so nothing more is spent or retried.
+            print(f"STOPPING EARLY: {e}")
+            print(f"{len(regenerated)} transcripts regenerated; run the rest after the quota resets.")
+            stop_before(i)
+            break
+        except captions_api.CaptionsAuthError as e:
+            # Every remaining video would fail the same way; keep what is done and stop.
+            report.stopped = f"YouTube rejected the credentials at video {video_id}: {e}"
+            print(f"STOPPING EARLY: {report.stopped}")
+            stop_before(i)
+            break
+        except DegradedRegeneration as e:
+            print(f"Skipping video {video_id}: {e}; its transcript is left as it is.")
+            failed.append(video_id)
+        except Exception as e:
+            if is_openai_setup_error(e):
+                # Every remaining video would fail the same way after its captions (250 units) were fetched,
+                # so stop here; the videos already rewritten are kept.
+                report.stopped = (f"OpenAI refused the request for video {video_id} ({type(e).__name__}); "
+                                  f"check OPENAI_API_KEY, its access and credit, and MODEL")
+                print(f"STOPPING EARLY: {report.stopped}")
+                stop_before(i)
+                break
+            # One video's OpenAI or YouTube error must not discard the rest of the batch. Only the
+            # video ID and the error type are logged, never the title or the response.
+            print(f"Failed to regenerate video {video_id} ({type(e).__name__}); its transcript is left as it is.")
+            failed.append(video_id)
+
+        if i < len(selected) - 1:
+            delay = random.uniform(10, 30)
+            print(f"Waiting {delay:.1f} seconds before next video...")
+            time.sleep(delay)
+    if failed:
+        print(f"{len(failed)} videos were not regenerated and keep their old file: {', '.join(failed)}. "
+              f"Rerun them with --video-ids=...")
+    return regenerated
+
 
 # YouTube cuts titles at 100 characters, so a longer title is stored (and returned by the API) truncated.
 YOUTUBE_TITLE_LIMIT = 100
@@ -749,7 +884,55 @@ def create_chapters(video, timestamped, video_id):
     return chapters
 
 
-def write_markdown(args, video):
+class DegradedRegeneration(Exception):
+    """The regenerated text is worse than what the existing file already has."""
+
+
+# transcripts.py exits with these after a regeneration batch that wrote what it could, so the workflow can
+# still open the PR with the regenerated videos and then fail the job. 3: some videos failed or were not
+# reached (quota spent). 4: the batch stopped early on an error every video would hit (OpenAI refused the
+# key, access, model or credit, or YouTube rejected the credentials).
+PARTIAL_FAILURE_EXIT = 3
+STOPPED_EARLY_EXIT = 4
+
+
+def is_openai_setup_error(error):
+    """True for an OpenAI error that every later request would hit too, as opposed to one video's problem."""
+    if isinstance(error, (openai.AuthenticationError, openai.PermissionDeniedError, openai.NotFoundError)):
+        return True
+    return isinstance(error, openai.RateLimitError) and getattr(error, "code", None) == "insufficient_quota"
+
+
+RAW_HEADING = "## Raw YouTube Transcript"
+
+
+def degraded_reason(existing, summary, cleaned_up, chapters, transcript, short):
+    """Why replacing `existing` (the current file text) with this result would lose content, or None.
+    A failed OpenAI call falls back to a placeholder summary, no cleaned text or "Chapters not available";
+    none of those may replace a good section."""
+    before_raw = existing.split(RAW_HEADING)[0]
+    old_summary = before_raw.split("## Summary", 1)[1] if "## Summary" in before_raw else ""
+    if summary == "Summary not available" and old_summary.strip() and "Summary not available" not in old_summary:
+        return "the new summary is the 'Summary not available' fallback"
+    # "Chapters not available" is a fallback only without an OpenAI key; with one, create_chapters also returns
+    # it when fewer than three distinct chapters are left, which is a real result and may replace old chapters.
+    no_key_fallback = chapters == "Chapters not available" and not openai_key
+    if "## Chapters" in before_raw and not short and (not chapters or no_key_fallback):
+        return "the existing chapters would be lost"
+    # Cleaned text is about as long as the raw transcript, while the summary and chapters are short, so a long
+    # text after "## Summary" means the file has cleaned text that the new result lacks. A file without the raw
+    # transcript heading is the old format ("Transcript: <raw text>"), which never had cleaned text.
+    if RAW_HEADING in existing and "## Summary" in before_raw and not cleaned_up and not short:
+        after_summary = before_raw.split("## Summary", 1)[1]
+        if len(after_summary) > 0.5 * len(transcript):
+            return "the existing cleaned-up text would be lost"
+    return None
+
+
+def write_markdown(args, video, filename=None, regenerating=False):
+    """Write the transcript file; `filename` overrides the derived name (regeneration keeps the
+    existing file's name so links to it do not break). With `regenerating`, a result that is worse than
+    the existing file raises DegradedRegeneration and the file is left untouched."""
     video_id = get_id(video)
     
     if video_id == '':
@@ -767,7 +950,7 @@ def write_markdown(args, video):
 
     url = f"https://www.youtube.com/watch?v={video_id}"
 
-    filename = file_for_video(args, video)
+    filename = filename or file_for_video(args, video)
     timestamped = video.get('timestamped', transcript)
     short = is_short_video(timestamped)
     # A cleaned copy of a one-minute video just repeats the raw transcript, so do not pay for one.
@@ -776,33 +959,45 @@ def write_markdown(args, video):
         cleaned_up = None
     chapters = create_chapters(video, timestamped, video_id)
 
+    if regenerating and os.path.exists(filename):
+        with open(filename, encoding="utf-8") as existing_file:
+            reason = degraded_reason(existing_file.read(), summary, cleaned_up, chapters, transcript, short)
+        if reason:
+            raise DegradedRegeneration(reason)
+
     # Write to a temp file in the same directory and rename it into place: dedupe on the video ID means a
     # partial file left by a crash would block the video for good.
     temp_name = f"{filename}.tmp"
-    with open(temp_name, "w") as file:
-        file.write(f"# {title}\n\n")
-        file.write(f"Published on {published}\n\n")
-        file.write(f"## Description\n\n{description}\n\n")
-        file.write(f"URL: {url}\n\n")
+    try:
+        with open(temp_name, "w", encoding="utf-8") as file:
+            file.write(f"# {title}\n\n")
+            file.write(f"Published on {published}\n\n")
+            file.write(f"## Description\n\n{description}\n\n")
+            file.write(f"URL: {url}\n\n")
     
-        file.write("## Summary\n\n") 
-        file.write(f"{summary}\n\n")
+            file.write("## Summary\n\n") 
+            file.write(f"{summary}\n\n")
         
-        if chapters:
-            file.write("## Chapters\n\n")
-            file.write(f"{chapters}\n\n")
+            if chapters:
+                file.write("## Chapters\n\n")
+                file.write(f"{chapters}\n\n")
         
-        if cleaned_up:
-            # Don't write a heading because OpenAI was instructed to output markdown.
-            file.write(f"{cleaned_up}\n\n")
+            if cleaned_up:
+                # Don't write a heading because OpenAI was instructed to output markdown.
+                file.write(f"{cleaned_up}\n\n")
 
-        # TODO: if we're happy with OpenAI output, this is extraneous and can go.
-        # The YouTube transcripts are uhm ah well excessively uhm ah accurate.
-        file.write("## Raw YouTube Transcript\n\n")
-        file.write(f"{transcript}\n\n")
-        file.flush()
-        os.fsync(file.fileno())
-    os.replace(temp_name, filename)
+            # TODO: if we're happy with OpenAI output, this is extraneous and can go.
+            # The YouTube transcripts are uhm ah well excessively uhm ah accurate.
+            file.write("## Raw YouTube Transcript\n\n")
+            file.write(f"{transcript}\n\n")
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temp_name, filename)
+    except BaseException:
+        # Leave no half-written temp file behind; the existing transcript (if any) is untouched.
+        with contextlib.suppress(OSError):
+            os.remove(temp_name)
+        raise
 
     print(f"Successfully wrote transcript for video {video_id} to {filename}")
 
@@ -907,12 +1102,52 @@ def get_video_transcript_with_retry(video_id, max_retries=3):
     
     return None, None
 
+def main_regenerate(args):
+    if not openai_key:
+        # Without OpenAI the file would be overwritten with "Summary not available".
+        raise SystemExit("ERROR: --regenerate needs OPENAI_API_KEY; without it every summary and cleanup "
+                         "would be replaced by a placeholder.")
+    selected = select_regeneration(args, existing_files_by_id(args.path))
+    print(f"Regenerating {len(selected)} existing transcripts.")
+    videos = fetch_video_details([v for v, _ in selected])
+    report = RegenerationReport()
+    regenerated = regenerate_transcripts(args, selected, videos, report)
+    print(f"Done: {len(regenerated)} of {len(selected)} transcripts regenerated.")
+    write_step_summary(len(selected), regenerated, report)
+    if report.stopped:
+        print(f"ERROR: {report.stopped}. Not reached: {', '.join(report.not_reached) or 'none'}.", file=sys.stderr)
+        return STOPPED_EARLY_EXIT
+    if report.failed or report.not_reached:
+        return PARTIAL_FAILURE_EXIT
+    return 0
+
+
+def write_step_summary(selected_count, regenerated, report):
+    """In GitHub Actions, list the regeneration result in the job summary (video IDs and error types only)."""
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not summary_path:
+        return
+    with open(summary_path, "a", encoding="utf-8") as summary:
+        summary.write(f"### Regeneration\n{len(regenerated)} of {selected_count} transcripts regenerated.\n")
+        if report.stopped:
+            summary.write(f"\nStopped early: {report.stopped}.\n")
+        if report.failed:
+            summary.write(f"\nNot regenerated (old file kept; rerun with `--video-ids=`): "
+                          f"`{','.join(report.failed)}`\n")
+        if report.not_reached:
+            summary.write(f"\nNot reached (old file kept; rerun with `--video-ids=`): "
+                          f"`{','.join(report.not_reached)}`\n")
+
+
 def main(args):
     # Add initial delay to let API "cool down"
     initial_delay = random.uniform(5, 15)
     print(f"Starting with {initial_delay:.1f} second delay to avoid rate limiting...")
     time.sleep(initial_delay)
     
+    if getattr(args, 'regenerate', False):
+        return main_regenerate(args)
+
     videos_to_transcribe = []
 
     if args.playlist:
@@ -952,7 +1187,7 @@ def main(args):
     videos = fetch_transcripts(args, videos_to_transcribe)
     print("Done")
 
-if __name__ == "__main__":
+def build_parser():
     parser = argparse.ArgumentParser(
             prog='transcripts',
             description='Extracts Transcripts from YouTube and writes them as local markdown files')
@@ -978,7 +1213,45 @@ if __name__ == "__main__":
     parser.add_argument('--days', type=int, required=False, default=None,
                         help='Only videos published in the last N days (overrides --start and --end); '
                              'used by the weekly GitHub Actions run')
-    args = parser.parse_args()
+    parser.add_argument('--regenerate', action='store_true',
+                        help='Rebuild transcripts that already exist, overwriting each file in place. '
+                             'Needs --video-ids or --limit (oldest first by filename; --offset skips '
+                             'the first N). Ignores --channel, --playlist, --start and --end.')
+    parser.add_argument('--video-ids', required=False, default=None,
+                        help='With --regenerate: comma-separated YouTube video IDs to rebuild')
+    parser.add_argument('--offset', type=int, required=False, default=0,
+                        help='With --regenerate and --limit: skip the first N transcripts (oldest first)')
+    return parser
+
+
+def validate_args(parser, args):
+    """Reject option combinations that would silently do something other than what was asked."""
+    if (args.video_ids or args.offset) and not args.regenerate:
+        parser.error('--video-ids and --offset only work with --regenerate')
+    if args.offset < 0:
+        parser.error('--offset must not be negative')
+    if args.regenerate:
+        # Outside --regenerate, --limit 0 still means no limit, as before.
+        if args.limit is not None and args.limit < 1:
+            parser.error('--limit must be at least 1 with --regenerate')
+        ignored = [flag for flag, dest in (('--days', 'days'), ('--start', 'start'), ('--end', 'end'),
+                                           ('--channel', 'channel'), ('--playlist', 'playlist'))
+                   if getattr(args, dest) != parser.get_default(dest)]
+        if ignored:
+            parser.error(f"--regenerate rebuilds existing transcripts and ignores {', '.join(ignored)}; "
+                         f"remove them (select with --video-ids or --limit)")
+        if args.video_ids and args.limit is not None:
+            parser.error('--video-ids and --limit cannot be combined; use one to select videos')
+        if args.video_ids and args.offset:
+            parser.error('--offset only works with --limit')
+
+
+def run_cli(argv=None):
+    """Parse the command line, run, and return the process exit status: 0, PARTIAL_FAILURE_EXIT or
+    STOPPED_EARLY_EXIT after a regeneration batch, or an error message (status 1)."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    validate_args(parser, args)
 
     if args.days is not None:
         now = datetime.now(timezone.utc)
@@ -987,9 +1260,13 @@ if __name__ == "__main__":
         args.end = (now + timedelta(days=1)).strftime('%Y-%m-%dT%H:%M:%SZ')
 
     try:
-        main(args)
+        return main(args) or 0
     except captions_api.CaptionsAuthError as e:
-        sys.exit(f"ERROR: {e}")
+        return f"ERROR: {e}"
     except captions_api.QuotaExhausted as e:
         # Raised while listing videos, before any transcript was fetched.
-        sys.exit(f"ERROR: {e}")
+        return f"ERROR: {e}"
+
+
+if __name__ == "__main__":
+    sys.exit(run_cli())
