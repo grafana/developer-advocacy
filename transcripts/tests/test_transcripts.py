@@ -70,6 +70,208 @@ class DedupeByVideoIdTests(DirTestCase):
         write.assert_called_once()
 
 
+class RegenerateTests(DirTestCase):
+    def setUp(self):
+        super().setUp()
+        write_transcript(self.dir, "2024-02-01T00:00:00Z-b.md", "bbb", "OLD B")
+        write_transcript(self.dir, "2023-01-01T00:00:00Z-a.md", "aaa", "OLD A")
+        write_transcript(self.dir, "2025-03-01T00:00:00Z-c.md", "ccc", "OLD C")
+        self.args = argparse.Namespace(path=self.dir, video_ids=None, limit=None, offset=0)
+
+    def test_limit_takes_the_oldest_by_filename(self):
+        self.args.limit = 2
+        selected = t.select_regeneration(self.args, t.existing_files_by_id(self.dir))
+        self.assertEqual([v for v, _ in selected], ["aaa", "bbb"])
+
+    def test_offset_continues_the_next_batch(self):
+        self.args.limit, self.args.offset = 2, 2
+        selected = t.select_regeneration(self.args, t.existing_files_by_id(self.dir))
+        self.assertEqual([v for v, _ in selected], ["ccc"])
+
+    def test_video_ids_pick_those_videos_without_duplicates(self):
+        self.args.video_ids = "ccc, aaa,ccc"
+        selected = t.select_regeneration(self.args, t.existing_files_by_id(self.dir))
+        self.assertEqual([v for v, _ in selected], ["ccc", "aaa"])
+
+    def test_unknown_id_is_an_error_and_a_selection_is_required(self):
+        self.args.video_ids = "zzz"
+        with self.assertRaises(SystemExit):
+            t.select_regeneration(self.args, t.existing_files_by_id(self.dir))
+        self.args.video_ids = None
+        with self.assertRaises(SystemExit):
+            t.select_regeneration(self.args, t.existing_files_by_id(self.dir))
+
+    def regenerate(self, videos, ids, transcript=("new text " * 20, "[00:00:00] new text")):
+        selected = [(i, t.existing_files_by_id(self.dir)[i]) for i in ids]
+        with mock.patch.object(t.time, "sleep"), \
+                mock.patch.object(t, "get_transcript", return_value=transcript), \
+                mock.patch.object(t, "openai_cleanup", return_value=["NEW SUMMARY", None]), \
+                mock.patch.object(t, "create_chapters", return_value=None):
+            return t.regenerate_transcripts(self.args, selected, videos)
+
+    def read(self, name):
+        with open(os.path.join(self.dir, name)) as f:
+            return f.read()
+
+    def test_overwrites_the_existing_file_in_place_even_if_the_title_changed(self):
+        done = self.regenerate([video("aaa", title="Retitled", published="2023-01-01T00:00:00Z")], ["aaa"])
+        self.assertEqual(len(done), 1)
+        self.assertIn("NEW SUMMARY", self.read("2023-01-01T00:00:00Z-a.md"))
+        self.assertEqual(sorted(os.listdir(self.dir)),
+                         ["2023-01-01T00:00:00Z-a.md", "2024-02-01T00:00:00Z-b.md", "2025-03-01T00:00:00Z-c.md"])
+        self.assertIn("OLD B", self.read("2024-02-01T00:00:00Z-b.md"))
+        self.assertEqual(list(t.existing_video_ids(self.dir)).count("aaa"), 1)
+
+    def test_non_public_or_missing_or_captionless_videos_keep_their_file(self):
+        self.assertEqual(self.regenerate([video("aaa", privacy="private")], ["aaa"]), [])
+        self.assertEqual(self.regenerate([], ["aaa"]), [])
+        self.assertEqual(self.regenerate([video("aaa")], ["aaa"], transcript=(None, None)), [])
+        self.assertIn("OLD A", self.read("2023-01-01T00:00:00Z-a.md"))
+
+    def test_stops_when_the_quota_budget_is_spent(self):
+        selected = [(i, t.existing_files_by_id(self.dir)[i]) for i in ("aaa", "bbb")]
+        with mock.patch.object(t.time, "sleep"), \
+                mock.patch.object(t, "get_transcript", side_effect=t.captions_api.QuotaExhausted("budget")):
+            done = t.regenerate_transcripts(self.args, selected, [video("aaa"), video("bbb")])
+        self.assertEqual(done, [])
+        self.assertIn("OLD A", self.read("2023-01-01T00:00:00Z-a.md"))
+
+    def test_one_failing_video_does_not_discard_the_rest_of_the_batch(self):
+        selected = [(i, t.existing_files_by_id(self.dir)[i]) for i in ("aaa", "bbb")]
+        calls = []
+
+        def cleanup(video, *a, **k):
+            calls.append(get_video_id(video))
+            if get_video_id(video) == "aaa":
+                raise RuntimeError("OpenAI is down")
+            return ["NEW SUMMARY", None]
+
+        def get_video_id(v):
+            return v["id"]
+
+        with mock.patch.object(t.time, "sleep"), \
+                mock.patch.object(t, "get_transcript", return_value=("new text " * 20, "[00:00:00] new text")), \
+                mock.patch.object(t, "openai_cleanup", side_effect=cleanup), \
+                mock.patch.object(t, "create_chapters", return_value=None):
+            done = t.regenerate_transcripts(self.args, selected, [video("aaa"), video("bbb")])
+        self.assertEqual(calls, ["aaa", "bbb"])
+        self.assertEqual([get_video_id(v) for v in done], ["bbb"])
+        self.assertIn("OLD A", self.read("2023-01-01T00:00:00Z-a.md"))
+        self.assertIn("NEW SUMMARY", self.read("2024-02-01T00:00:00Z-b.md"))
+
+    def test_a_degraded_result_does_not_replace_a_good_existing_file(self):
+        good = ("# T\n\nURL: https://www.youtube.com/watch?v=aaa\n\n## Summary\n\nA real summary.\n\n"
+                "## Chapters\n\n00:00:00 Intro\n\n" + "Cleaned text. " * 40 + "\n\n## Raw YouTube Transcript\n\nraw\n")
+        path = os.path.join(self.dir, "2023-01-01T00:00:00Z-a.md")
+        with open(path, "w") as f:
+            f.write(good)
+        transcript = ("word " * 120, "[00:00:00] " + "word " * 120)
+        selected = [("aaa", path)]
+        for summary, cleaned, chapters in (("Summary not available", "cleaned", "00:00:00 Intro"),
+                                           ("New summary", "cleaned", "Chapters not available"),
+                                           ("New summary", None, "00:00:00 Intro")):
+            with mock.patch.object(t.time, "sleep"), \
+                    mock.patch.object(t, "is_short_video", return_value=False), \
+                    mock.patch.object(t, "get_transcript", return_value=transcript), \
+                    mock.patch.object(t, "openai_key", ""), \
+                    mock.patch.object(t, "openai_cleanup", return_value=[summary, cleaned]), \
+                    mock.patch.object(t, "create_chapters", return_value=chapters):
+                done = t.regenerate_transcripts(self.args, selected, [video("aaa")])
+            self.assertEqual(done, [], (summary, cleaned, chapters))
+            self.assertEqual(self.read("2023-01-01T00:00:00Z-a.md"), good)
+
+    def test_too_few_chapters_with_a_key_is_not_degraded(self):
+        # create_chapters returns "Chapters not available" when fewer than three chapters survive, even with a key.
+        good = ("# T\n\nURL: https://www.youtube.com/watch?v=aaa\n\n## Summary\n\nA real summary.\n\n"
+                "## Chapters\n\n00:00:00 Intro\n\n" + "Cleaned text. " * 40 + "\n\n## Raw YouTube Transcript\n\nraw\n")
+        path = os.path.join(self.dir, "2023-01-01T00:00:00Z-a.md")
+        with open(path, "w") as f:
+            f.write(good)
+        with mock.patch.object(t.time, "sleep"), \
+                mock.patch.object(t, "is_short_video", return_value=False), \
+                mock.patch.object(t, "openai_key", "k"), \
+                mock.patch.object(t, "get_transcript", return_value=("word " * 120, "[00:00:00] " + "word " * 120)), \
+                mock.patch.object(t, "openai_cleanup", return_value=["New summary", "cleaned " * 40]), \
+                mock.patch.object(t, "create_chapters", return_value="Chapters not available"):
+            done = t.regenerate_transcripts(self.args, [("aaa", path)], [video("aaa")])
+        self.assertEqual(len(done), 1)
+        self.assertIn("New summary", self.read("2023-01-01T00:00:00Z-a.md"))
+
+    def test_a_spent_quota_lists_the_videos_not_reached_and_fetches_nothing_more(self):
+        selected = [(i, t.existing_files_by_id(self.dir)[i]) for i in ("aaa", "bbb")]
+        report = t.RegenerationReport()
+        with mock.patch.object(t.time, "sleep"), \
+                mock.patch.object(t, "get_transcript", side_effect=t.captions_api.QuotaExhausted("budget")) as fetch:
+            done = t.regenerate_transcripts(self.args, selected, [video("aaa"), video("bbb")], report)
+        self.assertEqual(done, [])
+        self.assertEqual(fetch.call_count, 1)
+        self.assertEqual(report.not_reached, ["aaa", "bbb"])
+        self.assertIsNone(report.stopped)
+
+    def test_main_needs_openai_and_never_touches_files_without_it(self):
+        self.args.limit = 1
+        self.args.regenerate = True
+        with mock.patch.object(t.time, "sleep"), mock.patch.object(t, "openai_key", ""):
+            with self.assertRaises(SystemExit):
+                t.main(self.args)
+        self.assertIn("OLD A", self.read("2023-01-01T00:00:00Z-a.md"))
+
+    def test_regenerated_files_pass_the_duplicate_check(self):
+        self.regenerate([video("aaa", published="2023-01-01T00:00:00Z")], ["aaa"])
+        self.assertEqual(check_duplicates.find_duplicates(self.dir), {})
+
+
+class CommandLineTests(unittest.TestCase):
+    def test_video_ids_accepts_an_id_that_starts_with_a_dash(self):
+        # Real IDs can start with "-" (for example -bxMP9lbHG4); the "=" form keeps argparse from
+        # reading them as an option, which is how the workflow and the README pass them.
+        args = t.build_parser().parse_args(["--regenerate", "--video-ids=-bxMP9lbHG4,abc123DEF_-"])
+        self.assertEqual(args.video_ids, "-bxMP9lbHG4,abc123DEF_-")
+
+    def test_video_ids_with_a_space_before_a_leading_dash_is_rejected(self):
+        # Documents why the "=" form is required.
+        with mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+            t.build_parser().parse_args(["--regenerate", "--video-ids", "-bxMP9lbHG4"])
+
+
+class ValidateArgsTests(unittest.TestCase):
+    def check(self, *argv):
+        parser = t.build_parser()
+        args = parser.parse_args(list(argv))
+        with mock.patch("sys.stderr"):
+            t.validate_args(parser, args)
+
+    def rejected(self, *argv):
+        with self.assertRaises(SystemExit):
+            self.check(*argv)
+
+    def test_valid_regeneration_commands_are_accepted(self):
+        self.check("--regenerate", "--video-ids=-bxMP9lbHG4")
+        self.check("--regenerate", "--limit", "5", "--offset", "5")
+        self.check("--days", "14")
+
+    def test_regenerate_rejects_options_it_would_ignore(self):
+        for extra in (["--days", "14"], ["--start", "2024-01-01T00:00:00Z"], ["--end", "2024-02-01T00:00:00Z"],
+                      ["--channel", "UCother"], ["--playlist", "PLabc"]):
+            self.rejected("--regenerate", "--limit", "5", *extra)
+
+    def test_video_ids_cannot_be_combined_with_limit_or_offset(self):
+        self.rejected("--regenerate", "--video-ids=abc", "--limit", "5")
+        self.rejected("--regenerate", "--video-ids=abc", "--offset", "5")
+
+    def test_limit_zero_still_means_no_limit_outside_regeneration(self):
+        self.check("--days", "14", "--limit", "0")
+
+    def test_negative_or_zero_numbers_are_rejected(self):
+        self.rejected("--regenerate", "--limit", "-1")
+        self.rejected("--regenerate", "--limit", "0")
+        self.rejected("--regenerate", "--limit", "5", "--offset", "-2")
+
+    def test_regenerate_only_options_need_regenerate(self):
+        self.rejected("--video-ids=abc")
+        self.rejected("--offset", "5")
+
+
 class PublicOnlyTests(DirTestCase):
     def skipped(self, v):
         with mock.patch.object(t, "get_transcript") as get_transcript, \
@@ -925,5 +1127,275 @@ class AuditPublicTests(DirTestCase):
             self.assertNotIn(leaked, out)
 
 
+class RegenerateInPlaceWriteTests(DirTestCase):
+    def test_a_failed_write_leaves_the_existing_file_untouched(self):
+        write_transcript(self.dir, "2023-01-01T00:00:00Z-a.md", "aaa", "OLD A")
+        path = os.path.join(self.dir, "2023-01-01T00:00:00Z-a.md")
+        v = video("aaa")
+        v["transcript"] = "new " * 40
+        args = argparse.Namespace(path=self.dir)
+        with mock.patch.object(t, "openai_cleanup", return_value=["Summary", None]), \
+                mock.patch.object(t, "create_chapters", return_value=None), \
+                mock.patch.object(t.os, "fsync", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                t.write_markdown(args, v, filename=path, regenerating=True)
+        with open(path) as f:
+            self.assertIn("OLD A", f.read())
+        self.assertEqual(os.listdir(self.dir), ["2023-01-01T00:00:00Z-a.md"])
+        with mock.patch.object(t, "openai_cleanup", return_value=["Summary", None]), \
+                mock.patch.object(t, "create_chapters", return_value=None), \
+                mock.patch.object(t.os, "replace", wraps=os.replace) as replace:
+            t.write_markdown(args, v, filename=path, regenerating=True)
+        replace.assert_called_once_with(f"{path}.tmp", path)
+        self.assertEqual([n for n in os.listdir(self.dir) if n.endswith(".md")], ["2023-01-01T00:00:00Z-a.md"])
+
+    def test_the_file_is_written_as_utf8_whatever_the_locale(self):
+        v = video("aaa", title="Café con Grafana: sintéticos")
+        v["transcript"] = "hola " * 40
+        args = argparse.Namespace(path=self.dir)
+        real_open = open
+        def latin1_default(file, mode="r", *a, **k):
+            k.setdefault("encoding", "latin-1") if "b" not in mode else None
+            return real_open(file, mode, *a, **k)
+        with mock.patch.object(t, "openai_cleanup", return_value=["Resumen \u2014 sintéticos", None]), \
+                mock.patch.object(t, "create_chapters", return_value=None), \
+                mock.patch("builtins.open", side_effect=latin1_default):
+            t.write_markdown(args, v)
+        [name] = os.listdir(self.dir)
+        with open(os.path.join(self.dir, name), encoding="utf-8") as f:
+            self.assertIn("Resumen \u2014 sintéticos", f.read())
+
+
+def openai_error(cls, status, body=None):
+    import httpx
+    response = httpx.Response(status, request=httpx.Request("POST", "https://api.openai.com/v1/chat/completions"))
+    return cls("upstream error text", response=response, body=body)
+
+
+class BatchStopTests(DirTestCase):
+    """A batch that has to stop (OpenAI or YouTube refused the credentials) keeps what it already wrote."""
+    def read(self, name):
+        with open(os.path.join(self.dir, name)) as f:
+            return f.read()
+
+    def setUp(self):
+        super().setUp()
+        for name, vid in (("2023-01-01T00:00:00Z-a.md", "aaa"), ("2023-02-01T00:00:00Z-b.md", "bbb"),
+                          ("2023-03-01T00:00:00Z-c.md", "ccc")):
+            write_transcript(self.dir, name, vid, "OLD")
+        self.args = argparse.Namespace(path=self.dir, video_ids=None, limit=3, offset=0, regenerate=True)
+        self.selected = list(t.existing_files_by_id(self.dir).items())
+
+    def run_batch(self, error):
+        report = t.RegenerationReport()
+        with mock.patch.object(t.time, "sleep"), \
+                mock.patch.object(t, "get_transcript", return_value=("new " * 40, "[00:00:00] new")) as fetch, \
+                mock.patch.object(t, "openai_cleanup", side_effect=error), \
+                mock.patch.object(t, "create_chapters", return_value=None):
+            done = t.regenerate_transcripts(self.args, self.selected, [video(v) for v, _ in self.selected], report)
+        return done, report, fetch
+
+    def test_a_rejected_key_stops_the_batch_before_more_captions_are_fetched(self):
+        import openai
+        for error in (openai_error(openai.AuthenticationError, 401),
+                      openai_error(openai.PermissionDeniedError, 403),
+                      openai_error(openai.NotFoundError, 404),
+                      openai_error(openai.RateLimitError, 429, {"code": "insufficient_quota"})):
+            done, report, fetch = self.run_batch(error)
+            name = type(error).__name__
+            self.assertEqual(done, [], name)
+            self.assertEqual(fetch.call_count, 1, name)
+            self.assertIn("OpenAI refused the request for video aaa", report.stopped, name)
+            self.assertEqual(report.not_reached, ["aaa", "bbb", "ccc"], name)
+            # Only the error type is reported, never the response text.
+            self.assertNotIn("upstream error text", report.stopped)
+
+    def test_a_passing_rate_limit_is_one_video_failure(self):
+        import openai
+        done, report, fetch = self.run_batch(openai_error(openai.RateLimitError, 429, {"code": "rate_limit_exceeded"}))
+        self.assertEqual(done, [])
+        self.assertEqual(fetch.call_count, 3)
+        self.assertIsNone(report.stopped)
+        self.assertEqual(report.failed, ["aaa", "bbb", "ccc"])
+
+    def main_regenerate(self, cleanup):
+        summary = os.path.join(self.dir, "summary.md")
+        with mock.patch.object(t.time, "sleep"), mock.patch.object(t, "openai_key", "k"), \
+                mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": summary}), \
+                mock.patch.object(t, "fetch_video_details", side_effect=lambda ids: [video(i) for i in ids]), \
+                mock.patch.object(t, "get_transcript", return_value=("new " * 40, "[00:00:00] new")), \
+                mock.patch.object(t, "openai_cleanup", side_effect=cleanup), \
+                mock.patch.object(t, "create_chapters", return_value=None):
+            code = t.main(self.args)
+        with open(summary) as f:
+            return code, f.read()
+
+    def test_a_batch_with_failed_videos_exits_3_and_lists_them_in_the_job_summary(self):
+        def cleanup(v, *a, **k):
+            if v["id"] == "bbb":
+                raise RuntimeError("one bad response")
+            return ["NEW SUMMARY", None]
+        code, summary = self.main_regenerate(cleanup)
+        self.assertEqual(code, 3)
+        self.assertIn("2 of 3 transcripts regenerated", summary)
+        self.assertIn("`bbb`", summary)
+        self.assertNotIn("one bad response", summary)
+
+    def test_an_openai_refusal_mid_batch_keeps_the_finished_files_and_exits_4(self):
+        import openai
+        def cleanup(v, *a, **k):
+            if v["id"] == "bbb":
+                raise openai_error(openai.AuthenticationError, 401)
+            return ["NEW SUMMARY", None]
+        code, summary = self.main_regenerate(cleanup)
+        self.assertEqual(code, 4)
+        self.assertIn("NEW SUMMARY", self.read("2023-01-01T00:00:00Z-a.md"))
+        self.assertIn("OLD", self.read("2023-02-01T00:00:00Z-b.md"))
+        self.assertIn("OLD", self.read("2023-03-01T00:00:00Z-c.md"))
+        self.assertIn("1 of 3 transcripts regenerated", summary)
+        self.assertIn("Stopped early", summary)
+        self.assertIn("`bbb,ccc`", summary)
+        self.assertNotIn("upstream error text", summary)
+
+    def test_a_youtube_credentials_error_mid_batch_keeps_the_finished_files_and_exits_4(self):
+        calls = []
+        def fetch(video_id, *a, **k):
+            calls.append(video_id)
+            if video_id == "bbb":
+                raise t.captions_api.CaptionsAuthError("invalid_grant")
+            return ("new " * 40, "[00:00:00] new")
+        summary_path = os.path.join(self.dir, "summary.md")
+        with mock.patch.object(t.time, "sleep"), mock.patch.object(t, "openai_key", "k"), \
+                mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": summary_path}), \
+                mock.patch.object(t, "fetch_video_details", side_effect=lambda ids: [video(i) for i in ids]), \
+                mock.patch.object(t, "get_transcript", side_effect=fetch), \
+                mock.patch.object(t, "openai_cleanup", return_value=["NEW SUMMARY", None]), \
+                mock.patch.object(t, "create_chapters", return_value=None):
+            code = t.main(self.args)
+        with open(summary_path) as f:
+            summary = f.read()
+        self.assertEqual(code, 4)
+        self.assertEqual(calls, ["aaa", "bbb"])
+        self.assertIn("NEW SUMMARY", self.read("2023-01-01T00:00:00Z-a.md"))
+        self.assertIn("YouTube rejected the credentials", summary)
+        self.assertIn("`bbb,ccc`", summary)
+
+    def test_a_clean_batch_exits_0(self):
+        code, summary = self.main_regenerate(lambda *a, **k: ["NEW SUMMARY", None])
+        self.assertEqual(code, 0)
+        self.assertIn("3 of 3 transcripts regenerated", summary)
+        self.assertNotIn("Not regenerated", summary)
+
+    def test_the_command_line_exits_with_the_batch_status(self):
+        # sys.exit() turns a string into status 1 with the message on stderr.
+        import openai
+        def partial(v, *a, **k):
+            raise RuntimeError("bad")
+        def rejected(v, *a, **k):
+            raise openai_error(openai.AuthenticationError, 401)
+        argv = ["--regenerate", "--limit", "1", "--path", self.dir]
+        for cleanup, expected in ((partial, 3), (rejected, 4)):
+            with mock.patch.object(t.time, "sleep"), mock.patch.object(t, "openai_key", "k"), \
+                    mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}), \
+                    mock.patch.object(t, "fetch_video_details", side_effect=lambda ids: [video(i) for i in ids]), \
+                    mock.patch.object(t, "get_transcript", return_value=("new " * 40, "[00:00:00] new")), \
+                    mock.patch.object(t, "openai_cleanup", side_effect=cleanup), \
+                    mock.patch.object(t, "create_chapters", return_value=None):
+                status = t.run_cli(argv)
+            self.assertEqual(status, expected)
+
+
+class WorkflowFetchStepTests(unittest.TestCase):
+    """transcripts/workflow_fetch.sh, the workflow's "Fetch transcripts" step, run with a stand-in python."""
+    SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "workflow_fetch.sh")
+
+    def run_step(self, exit_status=0, **inputs):
+        work = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, work)
+        calls, output = os.path.join(work, "calls"), os.path.join(work, "output")
+        fake = os.path.join(work, "python")
+        with open(fake, "w") as f:
+            f.write(f'#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done > "{calls}"\nexit {exit_status}\n')
+        os.chmod(fake, 0o755)
+        env = {"PATH": os.environ["PATH"], "PYTHON": fake, "GITHUB_OUTPUT": output, **inputs}
+        done = subprocess.run(["bash", self.SCRIPT], env=env, capture_output=True, text=True, cwd=work)
+        read = lambda path: open(path).read().split("\n")[:-1] if os.path.exists(path) else None
+        return done.returncode, read(calls), read(output)
+
+    def test_weekly_run_passes_days(self):
+        self.assertEqual(self.run_step(DAYS="14"), (0, ["transcripts.py", "--days", "14"], None))
+
+    def test_regeneration_passes_every_given_input_so_the_cli_can_reject_bad_combinations(self):
+        status, calls, _ = self.run_step(REGENERATE="true", VIDEO_IDS="-bxMP9lbHG4,abc", LIMIT="5", OFFSET="10")
+        self.assertEqual(calls, ["transcripts.py", "--regenerate", "--video-ids=-bxMP9lbHG4,abc", "--limit", "5",
+                                 "--offset", "10"])
+        _, calls, _ = self.run_step(REGENERATE="true", LIMIT="28", OFFSET="0")
+        self.assertEqual(calls, ["transcripts.py", "--regenerate", "--limit", "28"])
+
+    def test_partial_failure_lets_the_pr_open_and_flags_the_job(self):
+        status, _, output = self.run_step(exit_status=3, REGENERATE="true", LIMIT="2")
+        self.assertEqual((status, output), (0, ["partial=true"]))
+
+    def test_a_batch_stopped_early_also_lets_the_pr_open_and_flags_the_job(self):
+        status, _, output = self.run_step(exit_status=4, REGENERATE="true", LIMIT="2")
+        self.assertEqual((status, output), (0, ["partial=true"]))
+
+    def test_other_failures_fail_the_step(self):
+        for code in (1, 2):
+            status, _, output = self.run_step(exit_status=code, REGENERATE="true", LIMIT="2")
+            self.assertEqual((status, output), (code, None))
+        self.assertEqual(self.run_step(exit_status=1, DAYS="14")[0], 1)
+
+    def test_regeneration_inputs_without_regenerate_are_refused(self):
+        for inputs in ({"VIDEO_IDS": "abc"}, {"LIMIT": "3"}, {"OFFSET": "5"}):
+            status, calls, _ = self.run_step(DAYS="14", **inputs)
+            self.assertEqual((status, calls), (2, None), inputs)
+
+
+class RegenerateReviewTests(DirTestCase):
+    def test_video_ids_with_no_ids_in_it_is_an_error(self):
+        args = argparse.Namespace(path=self.dir, video_ids=" , ", limit=None, offset=0)
+        with self.assertRaises(SystemExit):
+            t.select_regeneration(args, {})
+
+    def regenerate_one(self, existing, video_obj, cleaned=None):
+        path = os.path.join(self.dir, "2023-01-01T00:00:00Z-a.md")
+        with open(path, "w") as f:
+            f.write(existing)
+        args = argparse.Namespace(path=self.dir)
+        with mock.patch.object(t.time, "sleep"), \
+                mock.patch.object(t, "is_short_video", return_value=False), \
+                mock.patch.object(t, "get_transcript", return_value=("word " * 120, "[00:00:00] " + "word " * 120)), \
+                mock.patch.object(t, "openai_cleanup", return_value=["New summary", cleaned]), \
+                mock.patch.object(t, "create_chapters", return_value=None):
+            done = t.regenerate_transcripts(args, [("aaa", path)], [video_obj])
+        with open(path) as f:
+            return done, f.read()
+
+    def test_an_old_format_file_is_improved_even_when_cleanup_falls_back(self):
+        old = "# T\n\nPublished on x\n\nURL: https://www.youtube.com/watch?v=aaa\n\nTranscript: " + "word " * 120 + "\n"
+        done, written = self.regenerate_one(old, video("aaa"))
+        self.assertEqual(len(done), 1)
+        self.assertIn("## Summary\n\nNew summary", written)
+
+    def test_a_url_line_in_the_description_does_not_count_as_cleaned_text(self):
+        existing = ("# T\n\n## Description\n\nSee\nURL: https://example.com/x\n" + "A long description. " * 30 +
+                    "\n\nURL: https://www.youtube.com/watch?v=aaa"
+                    "\n\n## Summary\n\nOld summary.\n\n## Raw YouTube Transcript\n\n" + "word " * 120 + "\n")
+        done, written = self.regenerate_one(existing, video("aaa"))
+        self.assertEqual(len(done), 1)
+
+    def test_upcoming_live_and_placeholder_videos_keep_their_file_when_regenerating(self):
+        existing = "# T\n\nURL: https://www.youtube.com/watch?v=aaa\n\nOLD A\n"
+        for broadcast in ("upcoming", "live"):
+            v = video("aaa")
+            v["snippet"]["liveBroadcastContent"] = broadcast
+            done, written = self.regenerate_one(existing, v)
+            self.assertEqual((done, written), ([], existing), broadcast)
+        done, written = self.regenerate_one(existing, video("aaa", description="Hi [INSERT DESCRIPTION]"))
+        self.assertEqual((done, written), ([], existing))
+
+
 if __name__ == "__main__":
     unittest.main()
+
